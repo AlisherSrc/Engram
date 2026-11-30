@@ -14,22 +14,29 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.engram.model.LexiconItem
+import com.example.engram.ui.components.DeleteConfirmationDialog
 import com.example.engram.ui.components.FilterOption
 import com.example.engram.ui.components.LexiconItemCard
 import com.example.engram.ui.components.SearchHeader
@@ -37,7 +44,7 @@ import com.example.engram.ui.components.SearchHeader
 /**
  * Screen 3: Lexicon (Wordsmith Tab).
  * Multilingual sci-fi expressions and literary quotes with practice history.
- * Implements strict state hoisting.
+ * Supports clicking to open detail screen, editing, and confirmed deletion.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,10 +55,16 @@ fun LexiconScreen(
     onSearchQueryChange: (String) -> Unit,
     onFilterSelected: (String?) -> Unit,
     onIncrementMastery: (String) -> Unit,
+    onOpenDetail: (String) -> Unit,
+    onEditLexicon: (LexiconItem) -> Unit,
     onDeleteLexicon: (String) -> Unit,
     onOpenAddDialog: () -> Unit,
+    onOpenDiscover: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingDeleteItem = pendingDeleteId?.let { id -> lexicon.find { it.id == id } }
+
     val lexiconChips = listOf(
         FilterOption("EN", "EN"),
         FilterOption("RU", "RU"),
@@ -76,6 +89,15 @@ fun LexiconScreen(
                             text = "Sci-Fi Expressions & Atmospheric Quotes",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onOpenDiscover) {
+                        Icon(
+                            imageVector = Icons.Default.Explore,
+                            contentDescription = "Discover Quotes from REST API",
+                            tint = MaterialTheme.colorScheme.tertiary
                         )
                     }
                 },
@@ -116,7 +138,7 @@ fun LexiconScreen(
                 )
             }
 
-            // LazyColumn for Lexicon Items
+            // LazyColumn for Lexicon Items with stable item keys
             if (lexicon.isEmpty()) {
                 EmptyLexiconNotice(
                     searchQuery = searchQuery,
@@ -135,12 +157,26 @@ fun LexiconScreen(
                         LexiconItemCard(
                             item = item,
                             onIncrementMastery = { onIncrementMastery(item.id) },
-                            onDelete = { onDeleteLexicon(item.id) }
+                            onClick = { onOpenDetail(item.id) },
+                            onEdit = { onEditLexicon(item) },
+                            onDelete = { pendingDeleteId = item.id }
                         )
                     }
                 }
             }
         }
+    }
+
+    if (pendingDeleteItem != null) {
+        DeleteConfirmationDialog(
+            title = "Delete Lexicon Phrase?",
+            message = "Are you sure you want to delete \"${pendingDeleteItem.title}\" and its saved practice sentences?",
+            onConfirm = {
+                onDeleteLexicon(pendingDeleteItem.id)
+                pendingDeleteId = null
+            },
+            onDismiss = { pendingDeleteId = null }
+        )
     }
 }
 

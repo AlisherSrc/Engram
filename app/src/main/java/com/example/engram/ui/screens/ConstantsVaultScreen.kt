@@ -24,6 +24,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -32,13 +36,14 @@ import androidx.compose.ui.unit.dp
 import com.example.engram.model.ConstantCategory
 import com.example.engram.model.ConstantItem
 import com.example.engram.ui.components.ConstantItemCard
+import com.example.engram.ui.components.DeleteConfirmationDialog
 import com.example.engram.ui.components.FilterOption
 import com.example.engram.ui.components.SearchHeader
 
 /**
  * Screen 2: Constants Vault (Presque Vu Tab).
  * Vault of vital personal numbers, addresses, dates, and IDs.
- * Implements strict state hoisting.
+ * Supports clicking to open detail screen, editing, and confirmed deletion.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -49,10 +54,15 @@ fun ConstantsVaultScreen(
     onSearchQueryChange: (String) -> Unit,
     onCategorySelected: (ConstantCategory?) -> Unit,
     onIncrementMastery: (String) -> Unit,
+    onOpenDetail: (String) -> Unit,
+    onEditConstant: (ConstantItem) -> Unit,
     onDeleteConstant: (String) -> Unit,
     onOpenAddDialog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingDeleteItem = pendingDeleteId?.let { id -> constants.find { it.id == id } }
+
     val constantChips = listOf(
         FilterOption(ConstantCategory.CONTACT.name, "Contacts"),
         FilterOption(ConstantCategory.ADDRESS.name, "Addresses"),
@@ -118,7 +128,7 @@ fun ConstantsVaultScreen(
                 )
             }
 
-            // LazyColumn for Constant Items
+            // LazyColumn for Constant Items with stable item keys
             if (constants.isEmpty()) {
                 EmptyConstantsNotice(
                     searchQuery = searchQuery,
@@ -137,12 +147,26 @@ fun ConstantsVaultScreen(
                         ConstantItemCard(
                             item = item,
                             onIncrementMastery = { onIncrementMastery(item.id) },
-                            onDelete = { onDeleteConstant(item.id) }
+                            onClick = { onOpenDetail(item.id) },
+                            onEdit = { onEditConstant(item) },
+                            onDelete = { pendingDeleteId = item.id }
                         )
                     }
                 }
             }
         }
+    }
+
+    if (pendingDeleteItem != null) {
+        DeleteConfirmationDialog(
+            title = "Delete Vital Constant?",
+            message = "Are you sure you want to delete \"${pendingDeleteItem.title}\"? It will also be removed from any assigned Memory Palace Rooms.",
+            onConfirm = {
+                onDeleteConstant(pendingDeleteItem.id)
+                pendingDeleteId = null
+            },
+            onDismiss = { pendingDeleteId = null }
+        )
     }
 }
 

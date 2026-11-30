@@ -1,79 +1,302 @@
 package com.example.engram.viewmodel
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.engram.data.remote.QuotesApiService
+import com.example.engram.data.repository.EngramRepository
+import com.example.engram.data.repository.FakeQuotesRepository
+import com.example.engram.data.repository.InMemoryEngramRepository
+import com.example.engram.data.repository.QuotesRepository
 import com.example.engram.model.ConstantCategory
 import com.example.engram.model.ConstantItem
 import com.example.engram.model.LexiconItem
+import com.example.engram.model.NodeType
+import com.example.engram.model.PalaceNodeLink
+import com.example.engram.model.PalaceRoom
+import com.example.engram.model.RecallMode
+import com.example.engram.model.RecallSessionRecord
+import com.example.engram.model.RemoteQuote
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
- * ViewModel for the Presque Vu application.
- * Exposes a single [uiState] StateFlow adhering to unidirectional data flow (UDF).
- * Manages memory nodes (Constants and Lexicon), active filters, search queries,
- * active recall quiz evaluations, and wordsmith sentence practice history.
+ * Holds ephemeral UI-only filter, search, spotlight, and feedback state.
  */
-class PresqueVuViewModel : ViewModel() {
+private data class FilterAndFeedbackState(
+    val selectedConstantCategory: ConstantCategory? = null,
+    val selectedLexiconFilter: String? = null,
+    val constantsSearchQuery: String = "",
+    val lexiconSearchQuery: String = "",
+    val discoverSearchQuery: String = "",
+    val spotlightLexiconId: String? = "l-1",
+    val feedbackMessage: UiFeedbackMessage? = null
+)
 
-    private val _uiState = MutableStateFlow(
-        PresqueVuUiState(
-            constants = initialConstants(),
-            lexicon = initialLexicon(),
-            spotlightLexiconId = "l-1"
+/**
+ * Snapshot used to support one-tap Undo after deleting a Constant, Lexicon item, or Palace Room.
+ */
+private sealed class DeletedSnapshot {
+    data class ConstantDeleted(
+        val item: ConstantItem,
+        val links: List<PalaceNodeLink>
+    ) : DeletedSnapshot()
+
+    data class LexiconDeleted(
+        val item: LexiconItem,
+        val links: List<PalaceNodeLink>
+    ) : DeletedSnapshot()
+
+    data class PalaceRoomDeleted(
+        val room: PalaceRoom,
+        val links: List<PalaceNodeLink>
+    ) : DeletedSnapshot()
+
+    data class SessionDeleted(
+        val session: RecallSessionRecord
+    ) : DeletedSnapshot()
+}
+
+/**
+ * MVVM ViewModel for Presque Vu.
+ * Observes reactive Room Flows through [EngramRepository], fetches remote literary quotes
+ * asynchronously through [QuotesRepository] (Retrofit + Kotlin Coroutines), and exposes
+ * a single immutable [StateFlow] of [PresqueVuUiState].
+ */
+class PresqueVuViewModel(
+    private val repository: EngramRepository = InMemoryEngramRepository(),
+    private val quotesRepository: QuotesRepository = FakeQuotesRepository()
+) : ViewModel() {
+
+    private val localUiState = MutableStateFlow(FilterAndFeedbackState())
+    private val discoverStateFlow = MutableStateFlow<DiscoverQuotesUiState>(DiscoverQuotesUiState.Loading)
+    private var lastDeletedSnapshot: DeletedSnapshot? = null
+    private var hasInitiatedDiscoverLoad: Boolean = false
+    private var activeDiscoverJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            repository.ensureSeeded()
+        }
+    }
+
+    private val dataFlow = combine(
+        repository.constants,
+        repository.lexicon,
+        repository.palaceRooms,
+        repository.palaceLinks,
+        repository.recallSessions
+    ) { constants, lexicon, rooms, links, sessions ->
+        DatabaseSnapshot(
+            constants = constants,
+            lexicon = lexicon,
+            rooms = rooms,
+            links = links,
+            sessions = sessions
         )
+    }
+
+    val uiState: StateFlow<PresqueVuUiState> = combine(
+        dataFlow,
+        localUiState,
+        discoverStateFlow
+    ) { db, local, discoverState ->
+        PresqueVuUiState(
+            constants = db.constants,
+            lexicon = db.lexicon,
+            palaceRooms = db.rooms,
+            palaceLinks = db.links,
+            recallSessions = db.sessions,
+            selectedConstantCategory = local.selectedConstantCategory,
+            selectedLexiconFilter = local.selectedLexiconFilter,
+            constantsSearchQuery = local.constantsSearchQuery,
+            lexiconSearchQuery = local.lexiconSearchQuery,
+            discoverSearchQuery = local.discoverSearchQuery,
+            spotlightLexiconId = local.spotlightLexiconId,
+            feedbackMessage = local.feedbackMessage,
+            discoverQuotesState = discoverState,
+            isLoaded = true
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = PresqueVuUiState()
     )
-    val uiState: StateFlow<PresqueVuUiState> = _uiState.asStateFlow()
 
     // --- Search & Filter Mutators ---
 
     fun setConstantsSearchQuery(query: String) {
-        _uiState.update { it.copy(constantsSearchQuery = query) }
+        localUiState.update { it.copy(constantsSearchQuery = query) }
     }
 
     fun setLexiconSearchQuery(query: String) {
-        _uiState.update { it.copy(lexiconSearchQuery = query) }
+        localUiState.update { it.copy(lexiconSearchQuery = query) }
     }
 
     fun setConstantCategoryFilter(category: ConstantCategory?) {
-        _uiState.update { it.copy(selectedConstantCategory = category) }
+        localUiState.update { it.copy(selectedConstantCategory = category) }
     }
 
     fun setLexiconFilter(filter: String?) {
-        _uiState.update { it.copy(selectedLexiconFilter = filter) }
+        localUiState.update { it.copy(selectedLexiconFilter = filter) }
     }
 
     fun refreshSpotlightPhrase() {
-        val currentLexicon = _uiState.value.lexicon
+        val currentLexicon = uiState.value.lexicon
         if (currentLexicon.isNotEmpty()) {
-            val remaining = currentLexicon.filter { it.id != _uiState.value.spotlightLexiconId }
+            val remaining = currentLexicon.filter { it.id != localUiState.value.spotlightLexiconId }
             val next = if (remaining.isNotEmpty()) remaining.random() else currentLexicon.random()
-            _uiState.update { it.copy(spotlightLexiconId = next.id) }
+            localUiState.update { it.copy(spotlightLexiconId = next.id) }
         }
     }
 
-    // --- Item Mutations ---
+    // --- Feedback & Undo ---
+
+    private fun emitFeedback(message: String, actionLabel: String? = null) {
+        localUiState.update {
+            it.copy(
+                feedbackMessage = UiFeedbackMessage(
+                    id = System.nanoTime(),
+                    message = message,
+                    actionLabel = actionLabel
+                )
+            )
+        }
+    }
+
+    fun clearFeedbackMessage() {
+        localUiState.update { it.copy(feedbackMessage = null) }
+    }
+
+    fun undoLastDelete() {
+        val snapshot = lastDeletedSnapshot ?: return
+        lastDeletedSnapshot = null
+        viewModelScope.launch {
+            when (snapshot) {
+                is DeletedSnapshot.ConstantDeleted -> {
+                    repository.insertConstant(snapshot.item)
+                    snapshot.links.forEach { repository.linkNodeToRoom(it) }
+                    emitFeedback("Restored \"${snapshot.item.title}\"")
+                }
+
+                is DeletedSnapshot.LexiconDeleted -> {
+                    repository.insertLexicon(snapshot.item)
+                    snapshot.links.forEach { repository.linkNodeToRoom(it) }
+                    emitFeedback("Restored \"${snapshot.item.title}\"")
+                }
+
+                is DeletedSnapshot.PalaceRoomDeleted -> {
+                    repository.insertPalaceRoom(snapshot.room)
+                    snapshot.links.forEach { repository.linkNodeToRoom(it) }
+                    emitFeedback("Restored room \"${snapshot.room.name}\"")
+                }
+
+                is DeletedSnapshot.SessionDeleted -> {
+                    repository.insertRecallSession(snapshot.session)
+                    emitFeedback("Restored recall session record")
+                }
+            }
+        }
+    }
+
+    // --- Vital Constants CRUD ---
 
     fun addConstant(
         title: String,
         secretValue: String,
         category: ConstantCategory,
         hint: String,
-        initialMastery: Int = 0
+        initialMastery: Int = 0,
+        needsDailyPractice: Boolean = true
     ) {
+        val trimmedTitle = title.trim()
+        val trimmedSecret = secretValue.trim()
+        if (trimmedTitle.isEmpty() || trimmedSecret.isEmpty()) return
+
         val newItem = ConstantItem(
             id = UUID.randomUUID().toString(),
-            title = title.trim(),
+            title = trimmedTitle,
             dateAdded = System.currentTimeMillis(),
             masteryLevel = initialMastery.coerceIn(0, 5),
-            secretValue = secretValue.trim(),
+            secretValue = trimmedSecret,
             category = category,
-            hint = hint.trim()
+            hint = hint.trim(),
+            needsDailyPractice = needsDailyPractice
         )
-        _uiState.update { it.copy(constants = listOf(newItem) + it.constants) }
+        viewModelScope.launch {
+            repository.insertConstant(newItem)
+            emitFeedback("Saved \"${newItem.title}\" to Vault")
+        }
     }
+
+    fun updateConstant(
+        id: String,
+        title: String,
+        secretValue: String,
+        category: ConstantCategory,
+        hint: String,
+        masteryLevel: Int,
+        needsDailyPractice: Boolean = true
+    ) {
+        val existing = uiState.value.getConstantById(id) ?: return
+        val trimmedTitle = title.trim()
+        val trimmedSecret = secretValue.trim()
+        if (trimmedTitle.isEmpty() || trimmedSecret.isEmpty()) return
+
+        val updated = existing.copy(
+            title = trimmedTitle,
+            secretValue = trimmedSecret,
+            category = category,
+            hint = hint.trim(),
+            masteryLevel = masteryLevel.coerceIn(0, 5),
+            needsDailyPractice = needsDailyPractice
+        )
+        viewModelScope.launch {
+            repository.updateConstant(updated)
+            emitFeedback("Updated \"${updated.title}\"")
+        }
+    }
+
+    fun incrementConstantMastery(id: String) {
+        val existing = uiState.value.getConstantById(id) ?: return
+        val next = if (existing.masteryLevel >= 5) 0 else existing.masteryLevel + 1
+        viewModelScope.launch {
+            repository.updateConstant(existing.copy(masteryLevel = next))
+        }
+    }
+
+    fun recordConstantRecallResult(id: String, isCorrect: Boolean) {
+        val existing = uiState.value.getConstantById(id) ?: return
+        val updated = if (isCorrect) {
+            (existing.masteryLevel + 1).coerceAtMost(5)
+        } else {
+            (existing.masteryLevel - 1).coerceAtLeast(0)
+        }
+        viewModelScope.launch {
+            repository.updateConstant(existing.copy(masteryLevel = updated))
+        }
+    }
+
+    fun deleteConstant(id: String) {
+        val existing = uiState.value.getConstantById(id) ?: return
+        val relatedLinks = uiState.value.palaceLinks.filter {
+            it.nodeId == id && it.nodeType == NodeType.CONSTANT
+        }
+        lastDeletedSnapshot = DeletedSnapshot.ConstantDeleted(existing, relatedLinks)
+        viewModelScope.launch {
+            repository.deleteConstant(id)
+            emitFeedback("Deleted \"${existing.title}\"", actionLabel = "Undo")
+        }
+    }
+
+    // --- Wordsmith Lexicon CRUD ---
 
     fun addLexicon(
         title: String,
@@ -82,232 +305,431 @@ class PresqueVuViewModel : ViewModel() {
         language: String,
         tag: String,
         sourceBook: String,
-        initialMastery: Int = 0
+        initialMastery: Int = 0,
+        inWritingGoals: Boolean = true
     ) {
+        val trimmedTitle = title.trim()
+        val trimmedPhrase = phrase.trim()
+        val trimmedMeaning = meaningOrContext.trim()
+        if (trimmedTitle.isEmpty() || trimmedPhrase.isEmpty() || trimmedMeaning.isEmpty()) return
+
+        val normalizedTag = tag.trim().let { if (it.startsWith("#")) it else "#$it" }
         val newItem = LexiconItem(
             id = UUID.randomUUID().toString(),
-            title = title.trim(),
+            title = trimmedTitle,
             dateAdded = System.currentTimeMillis(),
             masteryLevel = initialMastery.coerceIn(0, 5),
-            phrase = phrase.trim(),
-            meaningOrContext = meaningOrContext.trim(),
+            phrase = trimmedPhrase,
+            meaningOrContext = trimmedMeaning,
             language = language.trim().uppercase(),
-            tag = if (tag.startsWith("#")) tag.trim() else "#${tag.trim()}",
+            tag = normalizedTag,
             sourceBook = sourceBook.trim(),
-            practiceHistory = emptyList()
+            practiceHistory = emptyList(),
+            inWritingGoals = inWritingGoals
         )
-        _uiState.update { it.copy(lexicon = listOf(newItem) + it.lexicon) }
+        viewModelScope.launch {
+            repository.insertLexicon(newItem)
+            emitFeedback("Saved \"${newItem.title}\" to Lexicon")
+        }
     }
 
-    fun incrementConstantMastery(id: String) {
-        _uiState.update { state ->
-            state.copy(
-                constants = state.constants.map { item ->
-                    if (item.id == id) {
-                        val next = if (item.masteryLevel >= 5) 0 else item.masteryLevel + 1
-                        item.copy(masteryLevel = next)
-                    } else item
-                }
-            )
+    fun updateLexicon(
+        id: String,
+        title: String,
+        phrase: String,
+        meaningOrContext: String,
+        language: String,
+        tag: String,
+        sourceBook: String,
+        masteryLevel: Int,
+        inWritingGoals: Boolean = true
+    ) {
+        val existing = uiState.value.getLexiconById(id) ?: return
+        val trimmedTitle = title.trim()
+        val trimmedPhrase = phrase.trim()
+        val trimmedMeaning = meaningOrContext.trim()
+        if (trimmedTitle.isEmpty() || trimmedPhrase.isEmpty() || trimmedMeaning.isEmpty()) return
+
+        val normalizedTag = tag.trim().let { if (it.startsWith("#")) it else "#$it" }
+        val updated = existing.copy(
+            title = trimmedTitle,
+            phrase = trimmedPhrase,
+            meaningOrContext = trimmedMeaning,
+            language = language.trim().uppercase(),
+            tag = normalizedTag,
+            sourceBook = sourceBook.trim(),
+            masteryLevel = masteryLevel.coerceIn(0, 5),
+            inWritingGoals = inWritingGoals
+        )
+        viewModelScope.launch {
+            repository.updateLexicon(updated)
+            emitFeedback("Updated \"${updated.title}\"")
         }
     }
 
     fun incrementLexiconMastery(id: String) {
-        _uiState.update { state ->
-            state.copy(
-                lexicon = state.lexicon.map { item ->
-                    if (item.id == id) {
-                        val next = if (item.masteryLevel >= 5) 0 else item.masteryLevel + 1
-                        item.copy(masteryLevel = next)
-                    } else item
-                }
-            )
+        val existing = uiState.value.getLexiconById(id) ?: return
+        val next = if (existing.masteryLevel >= 5) 0 else existing.masteryLevel + 1
+        viewModelScope.launch {
+            repository.updateLexicon(existing.copy(masteryLevel = next))
         }
     }
 
-    /**
-     * Grades the user's recall of a constant.
-     * Increases mastery if correct (up to 5), or decreases (down to 0) if failed.
-     */
-    fun recordConstantRecallResult(id: String, isCorrect: Boolean) {
-        _uiState.update { state ->
-            state.copy(
-                constants = state.constants.map { item ->
-                    if (item.id == id) {
-                        val updated = if (isCorrect) {
-                            (item.masteryLevel + 1).coerceAtMost(5)
-                        } else {
-                            (item.masteryLevel - 1).coerceAtLeast(0)
-                        }
-                        item.copy(masteryLevel = updated)
-                    } else item
-                }
-            )
-        }
-    }
-
-    /**
-     * Feature 2: Saves the user's original practice sentence into [LexiconItem.practiceHistory]
-     * and reinforces the mastery level by +1.
-     */
     fun recordLexiconPracticeSentence(id: String, practiceSentence: String) {
         val trimmed = practiceSentence.trim()
         if (trimmed.isEmpty()) return
+        val existing = uiState.value.getLexiconById(id) ?: return
 
-        _uiState.update { state ->
-            state.copy(
-                lexicon = state.lexicon.map { item ->
-                    if (item.id == id) {
-                        val updatedHistory = listOf(trimmed) + item.practiceHistory
-                        val updatedMastery = (item.masteryLevel + 1).coerceAtMost(5)
-                        item.copy(
-                            practiceHistory = updatedHistory,
-                            masteryLevel = updatedMastery
-                        )
-                    } else item
-                }
-            )
-        }
-    }
-
-    fun deleteConstant(id: String) {
-        _uiState.update { state ->
-            state.copy(constants = state.constants.filterNot { it.id == id })
+        val updated = existing.copy(
+            practiceHistory = listOf(trimmed) + existing.practiceHistory,
+            masteryLevel = (existing.masteryLevel + 1).coerceAtMost(5)
+        )
+        viewModelScope.launch {
+            repository.updateLexicon(updated)
         }
     }
 
     fun deleteLexicon(id: String) {
-        _uiState.update { state ->
-            state.copy(lexicon = state.lexicon.filterNot { it.id == id })
+        val existing = uiState.value.getLexiconById(id) ?: return
+        val relatedLinks = uiState.value.palaceLinks.filter {
+            it.nodeId == id && it.nodeType == NodeType.LEXICON
+        }
+        lastDeletedSnapshot = DeletedSnapshot.LexiconDeleted(existing, relatedLinks)
+        viewModelScope.launch {
+            repository.deleteLexicon(id)
+            emitFeedback("Deleted \"${existing.title}\"", actionLabel = "Undo")
         }
     }
 
-    // --- Initial Mock Data ---
+    // --- Additional Feature: Memory Palace Rooms & Relationships ---
 
-    private fun initialConstants(): List<ConstantItem> = listOf(
-        ConstantItem(
-            id = "c-1",
-            title = "Mom's Primary Cell Phone",
-            dateAdded = System.currentTimeMillis() - 86400000L * 14,
-            masteryLevel = 4,
-            secretValue = "+7 (701) 555-0142",
-            category = ConstantCategory.CONTACT,
-            hint = "Kcell operator prefix (701), finishes with the cosmic 42"
-        ),
-        ConstantItem(
-            id = "c-2",
-            title = "Home Gate & Intercom Code",
-            dateAdded = System.currentTimeMillis() - 86400000L * 30,
-            masteryLevel = 5,
-            secretValue = "#4829*B",
-            category = ConstantCategory.ADDRESS,
-            hint = "Floor 4, Apartment 82, gate entrance code ending in B"
-        ),
-        ConstantItem(
-            id = "c-3",
-            title = "National ID / IIN Number",
-            dateAdded = System.currentTimeMillis() - 86400000L * 60,
-            masteryLevel = 3,
-            secretValue = "021114501982",
-            category = ConstantCategory.ID_NUMBER,
-            hint = "Year 02, Month 11, Day 14, Century indicator 5"
-        ),
-        ConstantItem(
-            id = "c-4",
-            title = "Best Friend's Birthday",
-            dateAdded = System.currentTimeMillis() - 86400000L * 45,
-            masteryLevel = 2,
-            secretValue = "November 14, 2002",
-            category = ConstantCategory.DATE,
-            hint = "Mid-November Scorpio season celebration"
-        ),
-        ConstantItem(
-            id = "c-5",
-            title = "Personal Physician Direct Line",
-            dateAdded = System.currentTimeMillis() - 86400000L * 5,
-            masteryLevel = 1,
-            secretValue = "+7 (777) 839-2041",
-            category = ConstantCategory.CONTACT,
-            hint = "Dr. Aliyev at MedCenter, extension 4"
+    fun createPalaceRoom(
+        name: String,
+        locusDescription: String,
+        iconKey: String,
+        targetMastery: Int
+    ) {
+        val trimmedName = name.trim()
+        val trimmedDesc = locusDescription.trim()
+        if (trimmedName.isEmpty() || trimmedDesc.isEmpty()) return
+
+        val newRoom = PalaceRoom(
+            id = UUID.randomUUID().toString(),
+            name = trimmedName,
+            locusDescription = trimmedDesc,
+            iconKey = iconKey,
+            targetMastery = targetMastery.coerceIn(3, 5),
+            passedTrialCount = 0,
+            lastTrialPassedAt = null,
+            createdAt = System.currentTimeMillis()
         )
+        viewModelScope.launch {
+            repository.insertPalaceRoom(newRoom)
+            emitFeedback("Created Palace Room \"${newRoom.name}\"")
+        }
+    }
+
+    fun updatePalaceRoom(
+        roomId: String,
+        name: String,
+        locusDescription: String,
+        iconKey: String,
+        targetMastery: Int
+    ) {
+        val existing = uiState.value.palaceRooms.find { it.id == roomId } ?: return
+        val trimmedName = name.trim()
+        val trimmedDesc = locusDescription.trim()
+        if (trimmedName.isEmpty() || trimmedDesc.isEmpty()) return
+
+        val updated = existing.copy(
+            name = trimmedName,
+            locusDescription = trimmedDesc,
+            iconKey = iconKey,
+            targetMastery = targetMastery.coerceIn(3, 5)
+        )
+        viewModelScope.launch {
+            repository.updatePalaceRoom(updated)
+            emitFeedback("Updated room \"${updated.name}\"")
+        }
+    }
+
+    fun deletePalaceRoom(roomId: String) {
+        val existing = uiState.value.palaceRooms.find { it.id == roomId } ?: return
+        val roomLinks = uiState.value.palaceLinks.filter { it.roomId == roomId }
+        lastDeletedSnapshot = DeletedSnapshot.PalaceRoomDeleted(existing, roomLinks)
+        viewModelScope.launch {
+            repository.deletePalaceRoom(roomId)
+            emitFeedback("Deleted room \"${existing.name}\"", actionLabel = "Undo")
+        }
+    }
+
+    fun assignNodeToRoom(
+        roomId: String,
+        nodeId: String,
+        nodeType: NodeType,
+        locusCueNote: String = ""
+    ) {
+        val link = PalaceNodeLink(
+            roomId = roomId,
+            nodeId = nodeId,
+            nodeType = nodeType,
+            locusCueNote = locusCueNote.trim(),
+            addedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            repository.linkNodeToRoom(link)
+            emitFeedback("Placed memory node into Palace Room")
+        }
+    }
+
+    fun updateNodeLocusCue(
+        roomId: String,
+        nodeId: String,
+        nodeType: NodeType,
+        cueNote: String
+    ) {
+        viewModelScope.launch {
+            repository.updateNodeLocusCue(roomId, nodeId, nodeType, cueNote.trim())
+            emitFeedback("Updated spatial locus cue")
+        }
+    }
+
+    fun removeNodeFromRoom(
+        roomId: String,
+        nodeId: String,
+        nodeType: NodeType
+    ) {
+        viewModelScope.launch {
+            repository.unlinkNodeFromRoom(roomId, nodeId, nodeType)
+            emitFeedback("Removed node from Palace Room")
+        }
+    }
+
+    // --- Additional Feature: Persistent Recall History & Palace Mastery Trial Transitions ---
+
+    fun recordCompletedSession(
+        isTimedMode: Boolean,
+        roomId: String?,
+        totalCards: Int,
+        correctCount: Int,
+        sentencesWritten: Int,
+        durationSeconds: Int
+    ) {
+        if (totalCards <= 0) return
+
+        val room = roomId?.let { id -> uiState.value.palaceRooms.find { it.id == id } }
+        val mode = when {
+            room != null && isTimedMode -> RecallMode.ROOM_TRIAL
+            room != null -> RecallMode.ROOM_DRILL
+            isTimedMode -> RecallMode.TIMED
+            else -> RecallMode.UNTIMED
+        }
+        val now = System.currentTimeMillis()
+        val session = RecallSessionRecord(
+            id = UUID.randomUUID().toString(),
+            timestamp = now,
+            mode = mode,
+            roomId = room?.id,
+            roomName = room?.name,
+            totalCards = totalCards,
+            correctCount = correctCount.coerceIn(0, totalCards),
+            sentencesWritten = sentencesWritten.coerceAtLeast(0),
+            durationSeconds = durationSeconds.coerceAtLeast(1)
+        )
+
+        viewModelScope.launch {
+            repository.insertRecallSession(session)
+            if (room != null && session.passedMasteryTrial) {
+                repository.recordRoomTrialPassed(room.id, now)
+                emitFeedback("Mastery Trial passed (${session.accuracyPercent}%)! \"${room.name}\" sealed.")
+            } else {
+                emitFeedback("Recall session logged (${session.accuracyPercent}% accuracy)")
+            }
+        }
+    }
+
+    fun deleteRecallSession(sessionId: String) {
+        val existing = uiState.value.recallSessions.find { it.id == sessionId } ?: return
+        lastDeletedSnapshot = DeletedSnapshot.SessionDeleted(existing)
+        viewModelScope.launch {
+            repository.deleteRecallSession(sessionId)
+            emitFeedback("Deleted recall session record", actionLabel = "Undo")
+        }
+    }
+
+    fun clearRecallHistory() {
+        viewModelScope.launch {
+            repository.clearRecallSessions()
+            emitFeedback("Cleared recall session history")
+        }
+    }
+
+    // --- Task 4: Remote REST API Discovery (Retrofit + Coroutines via QuotesRepository) ---
+
+    /**
+     * Loads the first page of remote quotes once when the user opens the Discover screen.
+     */
+    fun ensureDiscoverQuotesLoaded() {
+        if (!hasInitiatedDiscoverLoad) {
+            loadDiscoverQuotes()
+        }
+    }
+
+    /**
+     * Updates the local search filter applied to fetched Discover quotes.
+     */
+    fun setDiscoverSearchQuery(query: String) {
+        localUiState.update { it.copy(discoverSearchQuery = query) }
+    }
+
+    /**
+     * Fetches the first page of quotes asynchronously via [QuotesRepository],
+     * transitioning through Loading -> Success or Error states.
+     */
+    fun loadDiscoverQuotes(pageSize: Int = QuotesApiService.DEFAULT_PAGE_SIZE) {
+        hasInitiatedDiscoverLoad = true
+        activeDiscoverJob?.cancel()
+        discoverStateFlow.value = DiscoverQuotesUiState.Loading
+
+        activeDiscoverJob = viewModelScope.launch {
+            val result = quotesRepository.fetchQuotesPage(limit = pageSize, skip = 0)
+            result.fold(
+                onSuccess = { page ->
+                    discoverStateFlow.value = DiscoverQuotesUiState.Success(
+                        quotes = page.quotes,
+                        totalAvailable = page.total,
+                        nextSkip = page.skip + page.quotes.size,
+                        canLoadMore = page.hasMore,
+                        isLoadingMore = false,
+                        isRandomMode = false,
+                        loadMoreError = null
+                    )
+                },
+                onFailure = { error ->
+                    discoverStateFlow.value = DiscoverQuotesUiState.Error(
+                        message = error.message ?: "Unable to fetch quotes from the server."
+                    )
+                }
+            )
+        }
+    }
+
+    /**
+     * Loads the next paginated slice of quotes and appends it to the current Success state.
+     */
+    fun loadMoreDiscoverQuotes(pageSize: Int = QuotesApiService.DEFAULT_PAGE_SIZE) {
+        val current = discoverStateFlow.value as? DiscoverQuotesUiState.Success ?: return
+        if (!current.canLoadMore || current.isLoadingMore || current.isRandomMode) return
+
+        discoverStateFlow.value = current.copy(isLoadingMore = true, loadMoreError = null)
+
+        activeDiscoverJob = viewModelScope.launch {
+            val result = quotesRepository.fetchQuotesPage(limit = pageSize, skip = current.nextSkip)
+            result.fold(
+                onSuccess = { page ->
+                    val existingIds = current.quotes.map { it.id }.toHashSet()
+                    val merged = current.quotes + page.quotes.filterNot { it.id in existingIds }
+                    discoverStateFlow.value = DiscoverQuotesUiState.Success(
+                        quotes = merged,
+                        totalAvailable = page.total,
+                        nextSkip = page.skip + page.quotes.size,
+                        canLoadMore = page.hasMore && page.quotes.isNotEmpty(),
+                        isLoadingMore = false,
+                        isRandomMode = false,
+                        loadMoreError = null
+                    )
+                },
+                onFailure = { error ->
+                    discoverStateFlow.value = current.copy(
+                        isLoadingMore = false,
+                        loadMoreError = error.message ?: "Failed to load more quotes."
+                    )
+                }
+            )
+        }
+    }
+
+    /**
+     * Fetches a fresh randomized batch of quotes from GET /quotes/random/{count}.
+     */
+    fun shuffleDiscoverQuotes(count: Int = QuotesApiService.DEFAULT_RANDOM_COUNT) {
+        hasInitiatedDiscoverLoad = true
+        activeDiscoverJob?.cancel()
+        discoverStateFlow.value = DiscoverQuotesUiState.Loading
+
+        activeDiscoverJob = viewModelScope.launch {
+            val result = quotesRepository.fetchRandomQuotes(count = count)
+            result.fold(
+                onSuccess = { randomQuotes ->
+                    discoverStateFlow.value = DiscoverQuotesUiState.Success(
+                        quotes = randomQuotes,
+                        totalAvailable = randomQuotes.size,
+                        nextSkip = randomQuotes.size,
+                        canLoadMore = false,
+                        isLoadingMore = false,
+                        isRandomMode = true,
+                        loadMoreError = null
+                    )
+                },
+                onFailure = { error ->
+                    discoverStateFlow.value = DiscoverQuotesUiState.Error(
+                        message = error.message ?: "Unable to fetch random quotes."
+                    )
+                }
+            )
+        }
+    }
+
+    /**
+     * Imports a remote quote into the user's persistent Room-backed Wordsmith Lexicon.
+     */
+    fun saveRemoteQuoteToLexicon(remoteQuote: RemoteQuote) {
+        val normalizedPhrase = remoteQuote.quote.trim().lowercase()
+        if (normalizedPhrase in uiState.value.savedLexiconPhrasesNormalized) {
+            emitFeedback("Already saved in Wordsmith Lexicon")
+            return
+        }
+
+        val newItem = LexiconItem(
+            id = UUID.randomUUID().toString(),
+            title = remoteQuote.suggestedTitle,
+            dateAdded = System.currentTimeMillis(),
+            masteryLevel = 1,
+            phrase = remoteQuote.quote.trim(),
+            meaningOrContext = "Curated literary insight by ${remoteQuote.author}, imported from Discover REST API for active recall and writing practice.",
+            language = "EN",
+            tag = remoteQuote.suggestedTag,
+            sourceBook = remoteQuote.author,
+            practiceHistory = emptyList(),
+            inWritingGoals = true
+        )
+        viewModelScope.launch {
+            repository.insertLexicon(newItem)
+            emitFeedback("Saved quote by ${remoteQuote.author} to Lexicon")
+        }
+    }
+
+    private data class DatabaseSnapshot(
+        val constants: List<ConstantItem>,
+        val lexicon: List<LexiconItem>,
+        val rooms: List<PalaceRoom>,
+        val links: List<PalaceNodeLink>,
+        val sessions: List<RecallSessionRecord>
     )
 
-    private fun initialLexicon(): List<LexiconItem> = listOf(
-        LexiconItem(
-            id = "l-1",
-            title = "Tannhäuser Gate Vision",
-            dateAdded = System.currentTimeMillis() - 86400000L * 25,
-            masteryLevel = 4,
-            phrase = "C-beams glitter in the dark near the Tannhäuser Gate",
-            meaningOrContext = "A transcendent vision of fleeting cosmic beauty disappearing like tears in rain.",
-            language = "EN",
-            tag = "#Sci-Fi",
-            sourceBook = "Do Androids Dream of Electric Sheep? (Blade Runner)",
-            practiceHistory = listOf(
-                "As the midnight train crossed the viaduct, lights flickered like C-beams near the Tannhäuser Gate."
-            )
-        ),
-        LexiconItem(
-            id = "l-2",
-            title = "Dead Channel Horizon",
-            dateAdded = System.currentTimeMillis() - 86400000L * 40,
-            masteryLevel = 5,
-            phrase = "The sky above the port was the color of television, tuned to a dead channel",
-            meaningOrContext = "An iconic cyberpunk opening establishing an oppressive, electric, technological atmosphere.",
-            language = "EN",
-            tag = "#Atmosphere",
-            sourceBook = "Neuromancer (William Gibson)",
-            practiceHistory = listOf(
-                "Stepping onto the industrial rooftop, the static sky felt tuned to a dead channel."
-            )
-        ),
-        LexiconItem(
-            id = "l-3",
-            title = "Крик души у Золотого Шара",
-            dateAdded = System.currentTimeMillis() - 86400000L * 18,
-            masteryLevel = 3,
-            phrase = "Счастье для всех, даром, и пусть никто не уйдет обиженным!",
-            meaningOrContext = "Предельное выражение бескорыстной человеческой надежды перед лицом непостижимой Зоны.",
-            language = "RU",
-            tag = "#Sci-Fi",
-            sourceBook = "Пикник на обочине (А. и Б. Стругацкие)",
-            practiceHistory = emptyList()
-        ),
-        LexiconItem(
-            id = "l-4",
-            title = "Шабыт тұлпары",
-            dateAdded = System.currentTimeMillis() - 86400000L * 10,
-            masteryLevel = 4,
-            phrase = "Көңіл көк дөнендей алып ұшып тұр",
-            meaningOrContext = "Жас әрі қажырлы тұлпардай тыным таппай, еркіндікке ұмтылған шабыт пен көтеріңкі рухты сипаттау.",
-            language = "KZ",
-            tag = "#Atmosphere",
-            sourceBook = "Қазақ классикалық әдебиеті",
-            practiceHistory = emptyList()
-        ),
-        LexiconItem(
-            id = "l-5",
-            title = "Ғарыштық тыныс",
-            dateAdded = System.currentTimeMillis() - 86400000L * 7,
-            masteryLevel = 2,
-            phrase = "Жұлдыздар арасындағы тылсым үнсіздік — мәңгілік пен болмыстың тынысы",
-            meaningOrContext = "Шексіз ғарыш кеңістігіндегі тыныштық пен адам баласының ғаламдағы орны туралы философиялық ой толғау.",
-            language = "KZ",
-            tag = "#Sci-Fi",
-            sourceBook = "Ғарыштық хикаялар жинағы",
-            practiceHistory = emptyList()
-        ),
-        LexiconItem(
-            id = "l-6",
-            title = "Вечный круговорот",
-            dateAdded = System.currentTimeMillis() - 86400000L * 12,
-            masteryLevel = 1,
-            phrase = "Ничто не ново под луной, но каждое мгновение неповторимо",
-            meaningOrContext = "Осознание вечности универсальных истин сквозь призму личного сиюминутного опыта.",
-            language = "RU",
-            tag = "#Idiom",
-            sourceBook = "Философские размышления",
-            practiceHistory = emptyList()
-        )
-    )
+    companion object {
+        fun provideFactory(
+            repository: EngramRepository,
+            quotesRepository: QuotesRepository = FakeQuotesRepository()
+        ): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    if (modelClass.isAssignableFrom(PresqueVuViewModel::class.java)) {
+                        return PresqueVuViewModel(repository, quotesRepository) as T
+                    }
+                    throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+                }
+            }
+    }
 }

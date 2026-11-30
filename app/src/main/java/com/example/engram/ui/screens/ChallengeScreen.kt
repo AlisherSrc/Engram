@@ -109,6 +109,13 @@ fun ChallengeScreen(
     onAnswerConstant: (id: String, isCorrect: Boolean) -> Unit,
     onRecordLexiconSentence: (id: String, sentence: String) -> Unit,
     onNavigateBack: () -> Unit,
+    roomName: String? = null,
+    onSessionCompleted: (
+        totalCards: Int,
+        correctCount: Int,
+        sentencesWritten: Int,
+        durationSeconds: Int
+    ) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     // Generate a balanced drill deck containing both Constants and Lexicon nodes
@@ -125,8 +132,25 @@ fun ChallengeScreen(
     var currentIndex by rememberSaveable { mutableIntStateOf(0) }
     var correctCount by rememberSaveable { mutableIntStateOf(0) }
     var sentencesWrittenCount by rememberSaveable { mutableIntStateOf(0) }
+    var sessionStartedAt by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var sessionRecorded by rememberSaveable { mutableStateOf(false) }
 
     val isFinished = drillDeck.isEmpty() || currentIndex >= drillDeck.size
+
+    LaunchedEffect(isFinished, drillDeck.size) {
+        if (isFinished && drillDeck.isNotEmpty() && !sessionRecorded) {
+            sessionRecorded = true
+            val elapsedSec = ((System.currentTimeMillis() - sessionStartedAt) / 1000L)
+                .toInt()
+                .coerceAtLeast(1)
+            onSessionCompleted(
+                drillDeck.size,
+                correctCount,
+                sentencesWrittenCount,
+                elapsedSec
+            )
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -135,13 +159,25 @@ fun ChallengeScreen(
                 title = {
                     Column {
                         Text(
-                            text = if (isTimedMode) "⚡ Timed Recall Challenge" else "Active Recall Drill",
+                            text = when {
+                                roomName != null && isTimedMode -> "⚡ Palace Mastery Trial"
+                                roomName != null -> "Palace Room Drill"
+                                isTimedMode -> "⚡ Timed Recall Challenge"
+                                else -> "Active Recall Drill"
+                            },
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         if (!isFinished && drillDeck.isNotEmpty()) {
+                            val prefix = if (roomName != null) "$roomName • " else ""
                             Text(
-                                text = "Card ${currentIndex + 1} of ${drillDeck.size}",
+                                text = "${prefix}Card ${currentIndex + 1} of ${drillDeck.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else if (roomName != null) {
+                            Text(
+                                text = roomName,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -178,10 +214,13 @@ fun ChallengeScreen(
                     correctCount = correctCount,
                     sentencesWritten = sentencesWrittenCount,
                     isTimedMode = isTimedMode,
+                    roomName = roomName,
                     onRestart = {
                         currentIndex = 0
                         correctCount = 0
                         sentencesWrittenCount = 0
+                        sessionStartedAt = System.currentTimeMillis()
+                        sessionRecorded = false
                     },
                     onNavigateBack = onNavigateBack,
                     modifier = Modifier.fillMaxSize()
@@ -869,10 +908,14 @@ private fun DrillFinishedSummary(
     correctCount: Int,
     sentencesWritten: Int,
     isTimedMode: Boolean,
+    roomName: String? = null,
     onRestart: () -> Unit,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val accuracy = if (totalCards > 0) (correctCount * 100) / totalCards else 0
+    val trialPassed = roomName != null && isTimedMode && accuracy >= 80
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -898,7 +941,12 @@ private fun DrillFinishedSummary(
         Spacer(modifier = Modifier.height(18.dp))
 
         Text(
-            text = if (isTimedMode) "⚡ Timed Challenge Complete!" else "Recall Session Complete!",
+            text = when {
+                trialPassed -> "Palace Trial Passed ($accuracy%)!"
+                roomName != null && isTimedMode -> "Mastery Trial Complete ($accuracy%)"
+                isTimedMode -> "⚡ Timed Challenge Complete!"
+                else -> "Recall Session Complete!"
+            },
             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
@@ -907,7 +955,11 @@ private fun DrillFinishedSummary(
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = "Synaptic pathways reinforced in your Presque Vu mental palace.",
+            text = when {
+                trialPassed -> "\"$roomName\" trial recorded in local storage — mastery seal unlocked!"
+                roomName != null && isTimedMode -> "Score at least 80% in \"$roomName\" Timed Trial to seal this Palace Room."
+                else -> "Session saved to your persistent Recall History."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center

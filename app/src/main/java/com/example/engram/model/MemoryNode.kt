@@ -31,7 +31,8 @@ data class ConstantItem(
     override val masteryLevel: Int,
     val secretValue: String,
     val category: ConstantCategory,
-    val hint: String
+    val hint: String,
+    val needsDailyPractice: Boolean = true
 ) : MemoryNode
 
 /**
@@ -48,5 +49,6 @@ data class LexiconItem(
     val language: String, // e.g. "EN", "RU", "KZ"
     val tag: String,      // e.g. "#Sci-Fi", "#Atmosphere", "#Idiom"
     val sourceBook: String,
-    val practiceHistory: List<String> = emptyList()
+    val practiceHistory: List<String> = emptyList(),
+    val inWritingGoals: Boolean = true
 ) : MemoryNode
