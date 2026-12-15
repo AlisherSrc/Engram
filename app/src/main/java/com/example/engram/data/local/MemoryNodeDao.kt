@@ -19,6 +19,15 @@ interface MemoryNodeDao {
     @Query("SELECT * FROM constants ORDER BY dateAdded DESC")
     fun observeAllConstants(): Flow<List<ConstantEntity>>
 
+    @Query("SELECT * FROM constants ORDER BY dateAdded DESC")
+    suspend fun getAllConstantsOnce(): List<ConstantEntity>
+
+    @Query("SELECT COUNT(*) FROM constants WHERE masteryLevel < 3")
+    suspend fun getReviewNeededConstantsCount(): Int
+
+    @Query("DELETE FROM constants")
+    suspend fun clearAllConstants()
+
     @Query("SELECT * FROM constants WHERE id = :id LIMIT 1")
     fun observeConstantById(id: String): Flow<ConstantEntity?>
 
@@ -44,6 +53,15 @@ interface MemoryNodeDao {
 
     @Query("SELECT * FROM lexicon_items ORDER BY dateAdded DESC")
     fun observeAllLexicon(): Flow<List<LexiconEntity>>
+
+    @Query("SELECT * FROM lexicon_items ORDER BY dateAdded DESC")
+    suspend fun getAllLexiconOnce(): List<LexiconEntity>
+
+    @Query("SELECT COUNT(*) FROM lexicon_items WHERE masteryLevel < 3")
+    suspend fun getReviewNeededLexiconCount(): Int
+
+    @Query("DELETE FROM lexicon_items")
+    suspend fun clearAllLexicon()
 
     @Query("SELECT * FROM lexicon_items WHERE id = :id LIMIT 1")
     fun observeLexiconById(id: String): Flow<LexiconEntity?>

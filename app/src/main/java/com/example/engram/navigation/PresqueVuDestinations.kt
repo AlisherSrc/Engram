@@ -32,6 +32,12 @@ sealed class Screen(val route: String) {
 
     data object ProgressHistory : Screen("progress_history")
 
+    data object Profile : Screen("profile")
+
+    data object Auth : Screen("auth/{startOnSignUp}") {
+        fun createRoute(startOnSignUp: Boolean = false): String = "auth/$startOnSignUp"
+    }
+
     data object Challenge : Screen("challenge/{isTimedMode}?roomId={roomId}") {
         fun createRoute(isTimedMode: Boolean, roomId: String? = null): String =
             if (roomId != null) {

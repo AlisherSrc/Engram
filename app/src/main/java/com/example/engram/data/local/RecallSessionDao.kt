@@ -15,6 +15,9 @@ interface RecallSessionDao {
     @Query("SELECT * FROM recall_sessions ORDER BY timestamp DESC")
     fun observeAllSessions(): Flow<List<RecallSessionEntity>>
 
+    @Query("SELECT * FROM recall_sessions ORDER BY timestamp DESC")
+    suspend fun getAllSessionsOnce(): List<RecallSessionEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSession(session: RecallSessionEntity)
 

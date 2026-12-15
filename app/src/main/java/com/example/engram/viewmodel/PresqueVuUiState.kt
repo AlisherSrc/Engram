@@ -24,7 +24,11 @@ sealed interface DiscoverQuotesUiState {
         val canLoadMore: Boolean,
         val isLoadingMore: Boolean = false,
         val isRandomMode: Boolean = false,
-        val loadMoreError: String? = null
+        val loadMoreError: String? = null,
+        val isFromCache: Boolean = false,
+        val lastUpdatedAt: Long? = null,
+        val isRefreshing: Boolean = false,
+        val refreshError: String? = null
     ) : DiscoverQuotesUiState
 
     data class Error(

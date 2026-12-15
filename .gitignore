@@ -13,3 +13,8 @@
 .externalNativeBuild
 .cxx
 local.properties
+/.kotlin
+/backend/engram_backend.db
+/backend/*.db
+/backend/.engram_secret
+/backend/__pycache__

@@ -1,13 +1,24 @@
 package com.example.engram.data.repository
 
+import androidx.room.withTransaction
+import com.example.engram.data.local.CachedQuoteDao
+import com.example.engram.data.local.EngramDatabase
+import com.example.engram.data.local.toCachedEntity
+import com.example.engram.data.local.toDomain
 import com.example.engram.data.remote.QuotesApiService
 import com.example.engram.data.remote.toDomain
+import com.example.engram.model.CachedQuotesBundle
 import com.example.engram.model.RemoteQuote
 import com.example.engram.model.RemoteQuotesPage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import java.io.IOException
@@ -15,9 +26,15 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
 /**
- * Repository contract abstracting remote quote discovery from the ViewModel and UI layers.
+ * Repository contract abstracting remote quote discovery and Room offline caching
+ * from the ViewModel and UI layers.
  */
 interface QuotesRepository {
+    val cachedQuotes: Flow<CachedQuotesBundle>
+        get() = flowOf(CachedQuotesBundle())
+
+    suspend fun getCachedQuotesOnce(): CachedQuotesBundle = CachedQuotesBundle()
+
     suspend fun fetchQuotesPage(
         limit: Int = QuotesApiService.DEFAULT_PAGE_SIZE,
         skip: Int = 0
@@ -29,9 +46,9 @@ interface QuotesRepository {
 }
 
 /**
- * Production Retrofit-backed repository executing asynchronous network calls via Kotlin coroutines.
+ * Direct Retrofit-backed repository executing asynchronous network calls via Kotlin coroutines.
  */
-class NetworkQuotesRepository(
+open class NetworkQuotesRepository(
     private val apiService: QuotesApiService,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : QuotesRepository {
@@ -60,7 +77,7 @@ class NetworkQuotesRepository(
             }
         }
 
-    private fun formatErrorMessage(error: Throwable): String = when (error) {
+    protected fun formatErrorMessage(error: Throwable): String = when (error) {
         is UnknownHostException ->
             "No internet connection. Please check your network and try again."
         is SocketTimeoutException ->
@@ -75,14 +92,109 @@ class NetworkQuotesRepository(
 }
 
 /**
- * Deterministic in-memory [QuotesRepository] for Jetpack Compose Previews and JVM unit tests.
+ * Production offline-capable repository combining Retrofit REST API fetching
+ * with persistent Room caching (`cached_quotes` table).
+ * - Exposes reactive Room `Flow<CachedQuotesBundle>` for instant offline rendering.
+ * - Updates Room cache atomically on every successful page refresh or pagination load.
+ */
+class CachedNetworkQuotesRepository(
+    apiService: QuotesApiService,
+    private val database: EngramDatabase,
+    private val cachedQuoteDao: CachedQuoteDao = database.cachedQuoteDao(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+) : NetworkQuotesRepository(apiService, ioDispatcher) {
+
+    override val cachedQuotes: Flow<CachedQuotesBundle> =
+        cachedQuoteDao.observeCachedQuotes().map { entities ->
+            if (entities.isEmpty()) {
+                CachedQuotesBundle()
+            } else {
+                CachedQuotesBundle(
+                    quotes = entities.map { it.toDomain() },
+                    lastCachedAt = entities.maxOfOrNull { it.cachedAt },
+                    isRandomBatch = entities.first().isRandomBatch,
+                    totalAvailable = entities.first().totalAvailable.coerceAtLeast(entities.size)
+                )
+            }
+        }
+
+    override suspend fun getCachedQuotesOnce(): CachedQuotesBundle = withContext(ioDispatcher) {
+        val entities = cachedQuoteDao.getCachedQuotesOnce()
+        if (entities.isEmpty()) {
+            CachedQuotesBundle()
+        } else {
+            CachedQuotesBundle(
+                quotes = entities.map { it.toDomain() },
+                lastCachedAt = entities.maxOfOrNull { it.cachedAt },
+                isRandomBatch = entities.first().isRandomBatch,
+                totalAvailable = entities.first().totalAvailable.coerceAtLeast(entities.size)
+            )
+        }
+    }
+
+    override suspend fun fetchQuotesPage(limit: Int, skip: Int): Result<RemoteQuotesPage> {
+        val result = super.fetchQuotesPage(limit = limit, skip = skip)
+        result.onSuccess { page ->
+            withContext(ioDispatcher) {
+                val now = System.currentTimeMillis()
+                database.withTransaction {
+                    if (skip == 0) {
+                        cachedQuoteDao.clearAll()
+                    }
+                    val entities = page.quotes.mapIndexed { idx, quote ->
+                        quote.toCachedEntity(
+                            cachedAt = now,
+                            orderIndex = skip + idx,
+                            isRandomBatch = false,
+                            totalAvailable = page.total
+                        )
+                    }
+                    cachedQuoteDao.insertAll(entities)
+                }
+            }
+        }
+        return result
+    }
+
+    override suspend fun fetchRandomQuotes(count: Int): Result<List<RemoteQuote>> {
+        val result = super.fetchRandomQuotes(count = count)
+        result.onSuccess { quotes ->
+            withContext(ioDispatcher) {
+                val now = System.currentTimeMillis()
+                database.withTransaction {
+                    cachedQuoteDao.clearAll()
+                    val entities = quotes.mapIndexed { idx, quote ->
+                        quote.toCachedEntity(
+                            cachedAt = now,
+                            orderIndex = idx,
+                            isRandomBatch = true,
+                            totalAvailable = quotes.size
+                        )
+                    }
+                    cachedQuoteDao.insertAll(entities)
+                }
+            }
+        }
+        return result
+    }
+}
+
+/**
+ * Deterministic in-memory [QuotesRepository] with optional simulated cache for
+ * Jetpack Compose Previews and JVM unit tests.
  */
 class FakeQuotesRepository(
     private val sampleQuotes: List<RemoteQuote> = DEFAULT_PREVIEW_QUOTES,
     var shouldFail: Boolean = false,
     var failureMessage: String = "Simulated network outage",
-    var simulatedDelayMs: Long = 0L
+    var simulatedDelayMs: Long = 0L,
+    initialCached: CachedQuotesBundle = CachedQuotesBundle()
 ) : QuotesRepository {
+
+    private val _cachedQuotes = MutableStateFlow(initialCached)
+    override val cachedQuotes: Flow<CachedQuotesBundle> = _cachedQuotes.asStateFlow()
+
+    override suspend fun getCachedQuotesOnce(): CachedQuotesBundle = _cachedQuotes.value
 
     override suspend fun fetchQuotesPage(limit: Int, skip: Int): Result<RemoteQuotesPage> {
         if (simulatedDelayMs > 0L) delay(simulatedDelayMs)
@@ -91,6 +203,14 @@ class FakeQuotesRepository(
         val safeSkip = skip.coerceAtLeast(0)
         val safeLimit = limit.coerceAtLeast(1)
         val slice = sampleQuotes.drop(safeSkip).take(safeLimit)
+        val existing = if (safeSkip == 0) emptyList() else _cachedQuotes.value.quotes
+        val merged = (existing + slice).distinctBy { it.id }
+        _cachedQuotes.value = CachedQuotesBundle(
+            quotes = merged,
+            lastCachedAt = System.currentTimeMillis(),
+            isRandomBatch = false,
+            totalAvailable = sampleQuotes.size
+        )
         return Result.success(
             RemoteQuotesPage(
                 quotes = slice,
@@ -105,7 +225,14 @@ class FakeQuotesRepository(
         if (simulatedDelayMs > 0L) delay(simulatedDelayMs)
         if (shouldFail) return Result.failure(Exception(failureMessage))
 
-        return Result.success(sampleQuotes.reversed().take(count.coerceAtLeast(1)))
+        val batch = sampleQuotes.reversed().take(count.coerceAtLeast(1))
+        _cachedQuotes.value = CachedQuotesBundle(
+            quotes = batch,
+            lastCachedAt = System.currentTimeMillis(),
+            isRandomBatch = true,
+            totalAvailable = batch.size
+        )
+        return Result.success(batch)
     }
 
     companion object {

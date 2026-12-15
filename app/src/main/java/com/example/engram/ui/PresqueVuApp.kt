@@ -37,7 +37,9 @@ import com.example.engram.model.NodeType
 import com.example.engram.navigation.Screen
 import com.example.engram.navigation.bottomNavigationItems
 import com.example.engram.ui.components.AddMemoryDialog
+import com.example.engram.ui.components.AuthRequiredDialog
 import com.example.engram.ui.components.PalaceRoomFormDialog
+import com.example.engram.ui.screens.AuthScreen
 import com.example.engram.ui.screens.ChallengeScreen
 import com.example.engram.ui.screens.ConstantDetailScreen
 import com.example.engram.ui.screens.ConstantsVaultScreen
@@ -47,28 +49,31 @@ import com.example.engram.ui.screens.LexiconDetailScreen
 import com.example.engram.ui.screens.LexiconScreen
 import com.example.engram.ui.screens.PalaceDetailScreen
 import com.example.engram.ui.screens.PalacesScreen
+import com.example.engram.ui.screens.ProfileScreen
 import com.example.engram.ui.screens.ProgressHistoryScreen
+import com.example.engram.viewmodel.AuthViewModel
 import com.example.engram.viewmodel.PresqueVuViewModel
 
 /**
  * Main application composable for Presque Vu.
  * Configures the MVVM Navigation architecture:
- * - Scaffold with Material 3 NavigationBar, SnackbarHost (with Undo), and NavHost.
- * - Collects Room-backed StateFlow state reactively using [collectAsStateWithLifecycle].
- * - Strictly enforces state hoisting: screens receive plain state values and event callbacks.
+ * - Scaffold with Material 3 NavigationBar, SnackbarHost (with Undo), and 12-route NavHost.
+ * - Collects Room-backed and Auth/Sync StateFlow state reactively via [collectAsStateWithLifecycle].
+ * - Enforces Guest vs Authenticated role-based feature protection.
  */
 @Composable
 fun PresqueVuApp(
     viewModel: PresqueVuViewModel,
+    authViewModel: AuthViewModel = remember { AuthViewModel() },
     modifier: Modifier = Modifier
 ) {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Reactive StateFlow collection using collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val authState by authViewModel.uiState.collectAsStateWithLifecycle()
 
-    // Display user feedback messages (including one-tap Undo on deletions)
+    // Display palace/CRUD feedback messages (including one-tap Undo on deletions)
     val feedbackMessage = uiState.feedbackMessage
     LaunchedEffect(feedbackMessage?.id) {
         if (feedbackMessage != null) {
@@ -84,6 +89,18 @@ fun PresqueVuApp(
         }
     }
 
+    // Display auth, profile, sync & WorkManager feedback messages
+    val authFeedbackMessage = authState.feedbackMessage
+    LaunchedEffect(authFeedbackMessage?.id) {
+        if (authFeedbackMessage != null) {
+            snackbarHostState.showSnackbar(
+                message = authFeedbackMessage.message,
+                duration = SnackbarDuration.Short
+            )
+            authViewModel.clearFeedbackMessage()
+        }
+    }
+
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
@@ -96,7 +113,10 @@ fun PresqueVuApp(
     var isPalaceDialogOpen by rememberSaveable { mutableStateOf(false) }
     var editingPalaceRoomId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    // Bottom Navigation Bar is shown on top-level tabs, hidden on Detail, History, and Challenge screens
+    // Role-protection dialog state when a Guest attempts an Authenticated-only feature
+    var authGateTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var authGateReason by rememberSaveable { mutableStateOf<String?>(null) }
+
     val showBottomBar = currentRoute in listOf(
         Screen.Dashboard.route,
         Screen.ConstantsVault.route,
@@ -162,6 +182,7 @@ fun PresqueVuApp(
             composable(route = Screen.Dashboard.route) {
                 DashboardScreen(
                     uiState = uiState,
+                    authState = authState,
                     onStartRecallDrill = { isTimedMode ->
                         navController.navigate(Screen.Challenge.createRoute(isTimedMode))
                     },
@@ -172,6 +193,9 @@ fun PresqueVuApp(
                     onNavigateToDiscover = { navigateToTopLevel(Screen.Discover.route) },
                     onNavigateToHistory = {
                         navController.navigate(Screen.ProgressHistory.route)
+                    },
+                    onNavigateToProfile = {
+                        navController.navigate(Screen.Profile.route)
                     }
                 )
             }
@@ -233,7 +257,7 @@ fun PresqueVuApp(
                 )
             }
 
-            // 4. PalacesScreen (Additional Feature: Memory Palaces List)
+            // 4. PalacesScreen (Memory Palaces List — custom creation protected for Authenticated users)
             composable(route = Screen.Palaces.route) {
                 PalacesScreen(
                     palaceSummaries = uiState.palaceSummaries,
@@ -244,12 +268,22 @@ fun PresqueVuApp(
                         navController.navigate(Screen.PalaceDetail.createRoute(roomId))
                     },
                     onOpenCreateRoom = {
-                        editingPalaceRoomId = null
-                        isPalaceDialogOpen = true
+                        if (authState.isAuthenticated) {
+                            editingPalaceRoomId = null
+                            isPalaceDialogOpen = true
+                        } else {
+                            authGateTitle = "Create Custom Memory Palace Rooms"
+                            authGateReason = "Guest users can explore and drill starter Memory Palace rooms offline. Sign in or create an account to build custom Palace Rooms and sync them across devices."
+                        }
                     },
                     onEditRoom = { room ->
-                        editingPalaceRoomId = room.id
-                        isPalaceDialogOpen = true
+                        if (authState.isAuthenticated) {
+                            editingPalaceRoomId = room.id
+                            isPalaceDialogOpen = true
+                        } else {
+                            authGateTitle = "Customize Memory Palace Rooms"
+                            authGateReason = "Sign in to edit Palace Room architecture and back up your spatial loci to the cloud."
+                        }
                     },
                     onDeleteRoom = { viewModel.deletePalaceRoom(it) },
                     onOpenProgressHistory = {
@@ -258,14 +292,14 @@ fun PresqueVuApp(
                 )
             }
 
-            // 5. DiscoverScreen (Task 4: Retrofit REST API Quotes Feed)
+            // 5. DiscoverScreen (Retrofit REST API Quotes Feed + Room Offline Cache)
             composable(route = Screen.Discover.route) {
                 DiscoverScreen(
                     discoverState = uiState.discoverQuotesState,
                     searchQuery = uiState.discoverSearchQuery,
                     savedPhrasesNormalized = uiState.savedLexiconPhrasesNormalized,
                     onEnsureLoaded = { viewModel.ensureDiscoverQuotesLoaded() },
-                    onRefresh = { viewModel.loadDiscoverQuotes() },
+                    onRefresh = { viewModel.loadDiscoverQuotes(preserveCacheOnError = true) },
                     onShuffle = { viewModel.shuffleDiscoverQuotes() },
                     onLoadMore = { viewModel.loadMoreDiscoverQuotes() },
                     onSearchQueryChange = { viewModel.setDiscoverSearchQuery(it) },
@@ -273,7 +307,7 @@ fun PresqueVuApp(
                 )
             }
 
-            // 5. ConstantDetailScreen (Detail)
+            // 6. ConstantDetailScreen (Detail)
             composable(
                 route = Screen.ConstantDetail.route,
                 arguments = listOf(navArgument("constantId") { type = NavType.StringType })
@@ -314,7 +348,7 @@ fun PresqueVuApp(
                 )
             }
 
-            // 6. LexiconDetailScreen (Detail)
+            // 7. LexiconDetailScreen (Detail)
             composable(
                 route = Screen.LexiconDetail.route,
                 arguments = listOf(navArgument("lexiconId") { type = NavType.StringType })
@@ -355,7 +389,7 @@ fun PresqueVuApp(
                 )
             }
 
-            // 7. PalaceDetailScreen (Additional Feature Detail & Workflow)
+            // 8. PalaceDetailScreen (Mastery Trials protected for Authenticated users)
             composable(
                 route = Screen.PalaceDetail.route,
                 arguments = listOf(navArgument("roomId") { type = NavType.StringType })
@@ -369,15 +403,25 @@ fun PresqueVuApp(
                     allLexicon = uiState.lexicon,
                     onNavigateBack = { navController.popBackStack() },
                     onEditRoom = {
-                        editingPalaceRoomId = roomId
-                        isPalaceDialogOpen = true
+                        if (authState.isAuthenticated) {
+                            editingPalaceRoomId = roomId
+                            isPalaceDialogOpen = true
+                        } else {
+                            authGateTitle = "Customize Memory Palace Rooms"
+                            authGateReason = "Sign in to customize Palace Rooms and synchronize changes to your cloud account."
+                        }
                     },
                     onDeleteRoomConfirmed = {
                         viewModel.deletePalaceRoom(roomId)
                         navController.popBackStack()
                     },
                     onStartRoomDrill = { isTimedTrial ->
-                        navController.navigate(Screen.Challenge.createRoute(isTimedTrial, roomId))
+                        if (isTimedTrial && !authState.isAuthenticated) {
+                            authGateTitle = "Official Timed Palace Mastery Trials"
+                            authGateReason = "Guest users can run untimed Room Drills and global 15s challenges offline. Sign in to take official Timed Mastery Trials and seal Palace Rooms on your profile."
+                        } else {
+                            navController.navigate(Screen.Challenge.createRoute(isTimedTrial, roomId))
+                        }
                     },
                     onAssignNode = { nodeId, nodeType, cueNote ->
                         viewModel.assignNodeToRoom(roomId, nodeId, nodeType, cueNote)
@@ -397,7 +441,7 @@ fun PresqueVuApp(
                 )
             }
 
-            // 8. ProgressHistoryScreen (Additional Feature: Recall Statistics & History)
+            // 9. ProgressHistoryScreen (Recall Statistics & History)
             composable(route = Screen.ProgressHistory.route) {
                 ProgressHistoryScreen(
                     sessions = uiState.recallSessions,
@@ -415,7 +459,7 @@ fun PresqueVuApp(
                 )
             }
 
-            // 9. ChallengeScreen (Interactive Quiz, 15s Timed Mode, & Palace Mastery Trial)
+            // 10. ChallengeScreen (Interactive Quiz, 15s Timed Mode & Palace Mastery Trial)
             composable(
                 route = Screen.Challenge.route,
                 arguments = listOf(
@@ -457,6 +501,60 @@ fun PresqueVuApp(
                             sentencesWritten = sentencesWritten,
                             durationSeconds = durationSec
                         )
+                    },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+
+            // 11. ProfileScreen (Remote User Profile, Role Overview, Cloud Sync & WorkManager)
+            composable(route = Screen.Profile.route) {
+                ProfileScreen(
+                    authState = authState,
+                    localConstantsCount = uiState.constants.size,
+                    localLexiconCount = uiState.lexicon.size,
+                    localPalacesCount = uiState.palaceRooms.size,
+                    onRefreshProfile = { authViewModel.refreshRemoteProfile(force = true) },
+                    onUpdateProfile = { name, bio, lang ->
+                        authViewModel.updateRemoteProfile(name, bio, lang)
+                    },
+                    onSyncNow = { authViewModel.syncLocalToCloud() },
+                    onRestoreFromCloud = { authViewModel.restoreFromCloud() },
+                    onEnqueueBackgroundSync = { authViewModel.enqueueBackgroundCloudSync() },
+                    onEnqueueRecallCheck = { authViewModel.enqueueImmediateRecallReminderCheck() },
+                    onToggleAutoSync = { authViewModel.setAutoSyncEnabled(it) },
+                    onToggleDailyReminder = { authViewModel.setDailyReminderEnabled(it) },
+                    onUpdateServerUrl = { authViewModel.updateServerBaseUrl(it) },
+                    onOpenSignIn = { navController.navigate(Screen.Auth.createRoute(startOnSignUp = false)) },
+                    onOpenSignUp = { navController.navigate(Screen.Auth.createRoute(startOnSignUp = true)) },
+                    onLogout = { authViewModel.logout() },
+                    onNotifyFeedback = { authViewModel.emitFeedback(it) },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+
+            // 12. AuthScreen (Sign In & Sign Up)
+            composable(
+                route = Screen.Auth.route,
+                arguments = listOf(
+                    navArgument("startOnSignUp") {
+                        type = NavType.BoolType
+                        defaultValue = false
+                    }
+                )
+            ) { backStackEntry ->
+                val startOnSignUp = backStackEntry.arguments?.getBoolean("startOnSignUp") ?: false
+                AuthScreen(
+                    authState = authState,
+                    initialSignUpMode = startOnSignUp,
+                    onSignIn = { email, password -> authViewModel.signIn(email, password) },
+                    onSignUp = { email, pass, confirm, name, bio, lang ->
+                        authViewModel.signUp(email, pass, confirm, name, bio, lang)
+                    },
+                    onUpdateServerUrl = { authViewModel.updateServerBaseUrl(it) },
+                    onClearError = { authViewModel.clearAuthError() },
+                    onAuthCompleted = {
+                        authViewModel.consumeAuthCompletedEvent()
+                        navController.popBackStack()
                     },
                     onNavigateBack = { navController.popBackStack() }
                 )
@@ -509,6 +607,30 @@ fun PresqueVuApp(
                 } else {
                     viewModel.createPalaceRoom(name, locusDesc, iconKey, targetMastery)
                 }
+            }
+        )
+    }
+
+    // Role-Protection Dialog for Guest attempts at Authenticated-Only features
+    val gateTitle = authGateTitle
+    val gateReason = authGateReason
+    if (gateTitle != null && gateReason != null) {
+        AuthRequiredDialog(
+            featureTitle = gateTitle,
+            reason = gateReason,
+            onSignInClick = {
+                authGateTitle = null
+                authGateReason = null
+                navController.navigate(Screen.Auth.createRoute(startOnSignUp = false))
+            },
+            onCreateAccountClick = {
+                authGateTitle = null
+                authGateReason = null
+                navController.navigate(Screen.Auth.createRoute(startOnSignUp = true))
+            },
+            onDismiss = {
+                authGateTitle = null
+                authGateReason = null
             }
         )
     }

@@ -37,12 +37,14 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -59,6 +61,9 @@ import androidx.compose.ui.unit.sp
 import com.example.engram.model.RemoteQuote
 import com.example.engram.ui.theme.LangEnColor
 import com.example.engram.viewmodel.DiscoverQuotesUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Screen 5 (Discover Tab): Live Literary Quotes Discovery backed by Retrofit + Kotlin Coroutines.
@@ -101,7 +106,7 @@ fun DiscoverScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Live Literary Feed • Retrofit REST API",
+                            text = "Literary Feed • Retrofit + Room Offline Cache",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -366,7 +371,11 @@ private fun DiscoverSuccessContent(
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    color = if (state.isFromCache) {
+                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -374,20 +383,74 @@ private fun DiscoverSuccessContent(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.CloudDone,
+                            imageVector = if (state.isFromCache) Icons.Default.CloudOff else Icons.Default.CloudDone,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            tint = if (state.isFromCache) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            },
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = if (state.isRandomMode) {
+                            text = if (state.isFromCache) {
+                                "Cached • ${filteredQuotes.size}"
+                            } else if (state.isRandomMode) {
                                 "${filteredQuotes.size} quotes"
                             } else {
                                 "${filteredQuotes.size} / ${state.totalAvailable}"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = if (state.isFromCache) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            }
                         )
+                    }
+                }
+            }
+
+            if (state.isRefreshing) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                )
+            }
+
+            if (state.refreshError != null) {
+                val updatedLabel = state.lastUpdatedAt?.let {
+                    " • Saved ${SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(it))}"
+                } ?: ""
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Offline Cache Active$updatedLabel",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Text(
+                                text = state.refreshError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        TextButton(onClick = onSwitchToCatalog) {
+                            Text("Retry")
+                        }
                     }
                 }
             }

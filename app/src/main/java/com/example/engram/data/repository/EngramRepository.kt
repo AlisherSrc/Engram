@@ -11,6 +11,7 @@ import com.example.engram.model.LexiconItem
 import com.example.engram.model.NodeType
 import com.example.engram.model.PalaceNodeLink
 import com.example.engram.model.PalaceRoom
+import com.example.engram.model.PalaceSnapshot
 import com.example.engram.model.RecallSessionRecord
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -50,6 +51,11 @@ interface EngramRepository {
     suspend fun insertRecallSession(session: RecallSessionRecord)
     suspend fun deleteRecallSession(sessionId: String)
     suspend fun clearRecallSessions()
+
+    // Cloud Sync & Background Worker helpers
+    suspend fun exportSnapshot(): PalaceSnapshot
+    suspend fun replaceAllFromSnapshot(snapshot: PalaceSnapshot)
+    suspend fun getReviewNeededCount(): Int
 }
 
 /**
@@ -181,6 +187,45 @@ class RoomEngramRepository(
 
     override suspend fun clearRecallSessions() {
         recallSessionDao.clearAllSessions()
+    }
+
+    override suspend fun exportSnapshot(): PalaceSnapshot = database.withTransaction {
+        PalaceSnapshot(
+            constants = memoryNodeDao.getAllConstantsOnce().map { it.toDomain() },
+            lexicon = memoryNodeDao.getAllLexiconOnce().map { it.toDomain() },
+            palaceRooms = palaceDao.getAllRoomsOnce().map { it.toDomain() },
+            palaceLinks = palaceDao.getAllLinksOnce().map { it.toDomain() },
+            recallSessions = recallSessionDao.getAllSessionsOnce().map { it.toDomain() },
+            syncedAt = System.currentTimeMillis(),
+            hasSnapshot = true
+        )
+    }
+
+    override suspend fun replaceAllFromSnapshot(snapshot: PalaceSnapshot) {
+        database.withTransaction {
+            palaceDao.clearAllLinks()
+            palaceDao.clearAllRooms()
+            memoryNodeDao.clearAllConstants()
+            memoryNodeDao.clearAllLexicon()
+            recallSessionDao.clearAllSessions()
+
+            memoryNodeDao.insertConstants(snapshot.constants.map { it.toEntity() })
+            memoryNodeDao.insertLexiconItems(snapshot.lexicon.map { it.toEntity() })
+            palaceDao.insertRooms(snapshot.palaceRooms.map { it.toEntity() })
+            val validRoomIds = snapshot.palaceRooms.map { it.id }.toSet()
+            palaceDao.insertLinks(
+                snapshot.palaceLinks
+                    .filter { it.roomId in validRoomIds }
+                    .map { it.toEntity() }
+            )
+            recallSessionDao.insertSessions(snapshot.recallSessions.map { it.toEntity() })
+        }
+        prefs.edit().putBoolean(KEY_DB_SEEDED, true).apply()
+    }
+
+    override suspend fun getReviewNeededCount(): Int {
+        return memoryNodeDao.getReviewNeededConstantsCount() +
+            memoryNodeDao.getReviewNeededLexiconCount()
     }
 
     companion object {

@@ -27,10 +27,13 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -60,6 +63,7 @@ import com.example.engram.model.LexiconItem
 import com.example.engram.ui.theme.LangEnColor
 import com.example.engram.ui.theme.LangKzColor
 import com.example.engram.ui.theme.LangRuColor
+import com.example.engram.viewmodel.AuthUiState
 import com.example.engram.viewmodel.PresqueVuUiState
 
 /**
@@ -74,6 +78,7 @@ import com.example.engram.viewmodel.PresqueVuUiState
 @Composable
 fun DashboardScreen(
     uiState: PresqueVuUiState,
+    authState: AuthUiState = AuthUiState(),
     onStartRecallDrill: (isTimedMode: Boolean) -> Unit,
     onRefreshSpotlight: () -> Unit,
     onNavigateToVault: () -> Unit,
@@ -81,6 +86,7 @@ fun DashboardScreen(
     onNavigateToPalaces: () -> Unit = {},
     onNavigateToDiscover: () -> Unit = {},
     onNavigateToHistory: () -> Unit = {},
+    onNavigateToProfile: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -90,18 +96,78 @@ fun DashboardScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // App Header Banner
-        Column {
-            Text(
-                text = "Presque Vu",
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = "Mental Palace & Active Recall Training",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
+        // App Header Banner with Role / Profile Pill
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Presque Vu",
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (authState.isAuthenticated && authState.user != null) {
+                        "Welcome back, ${authState.user.displayName}"
+                    } else {
+                        "Mental Palace • Guest Mode (Offline)"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onNavigateToProfile),
+                shape = RoundedCornerShape(16.dp),
+                color = if (authState.isAuthenticated) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer
+                }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (authState.isAuthenticated) {
+                            if (authState.syncStatus.pendingChangesCount > 0) {
+                                Icons.Default.CloudUpload
+                            } else {
+                                Icons.Default.CloudDone
+                            }
+                        } else {
+                            Icons.Default.Person
+                        },
+                        contentDescription = "Open Profile & Account",
+                        tint = if (authState.isAuthenticated) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (authState.isAuthenticated && authState.user != null) {
+                            authState.user.initials
+                        } else {
+                            "Guest"
+                        },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = if (authState.isAuthenticated) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        }
+                    )
+                }
+            }
         }
 
         // 1. Daily Sync Summary Card

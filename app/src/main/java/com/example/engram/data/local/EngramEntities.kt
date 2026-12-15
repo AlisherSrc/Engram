@@ -12,6 +12,7 @@ import com.example.engram.model.PalaceNodeLink
 import com.example.engram.model.PalaceRoom
 import com.example.engram.model.RecallMode
 import com.example.engram.model.RecallSessionRecord
+import com.example.engram.model.RemoteQuote
 
 @Entity(tableName = "constants")
 data class ConstantEntity(
@@ -85,6 +86,39 @@ data class RecallSessionEntity(
     val sentencesWritten: Int,
     val durationSeconds: Int
 )
+
+/**
+ * Room cache entity storing remote literary quotes retrieved from the DummyJSON REST API
+ * so users retain offline access across app restarts. Added in DB v2 via MIGRATION_1_2.
+ */
+@Entity(tableName = "cached_quotes")
+data class CachedQuoteEntity(
+    @PrimaryKey val id: Int,
+    val quote: String,
+    val author: String,
+    val cachedAt: Long,
+    val orderIndex: Int,
+    val isRandomBatch: Boolean,
+    val totalAvailable: Int
+)
+
+/**
+ * Persisted synchronization metadata tracking local offline edits waiting for cloud sync.
+ * Added in DB v2 via MIGRATION_1_2.
+ */
+@Entity(tableName = "sync_status")
+data class SyncStatusEntity(
+    @PrimaryKey val id: Int = SINGLETON_ID,
+    val pendingChangesCount: Int = 0,
+    val lastSyncedAt: Long? = null,
+    val lastSyncMessage: String = "Local changes only",
+    val isSyncError: Boolean = false,
+    val ownerUserId: String? = null
+) {
+    companion object {
+        const val SINGLETON_ID = 1
+    }
+}
 
 // --- Domain <-> Entity Mappers ---
 
@@ -198,4 +232,25 @@ fun RecallSessionRecord.toEntity(): RecallSessionEntity = RecallSessionEntity(
     correctCount = correctCount,
     sentencesWritten = sentencesWritten,
     durationSeconds = durationSeconds
+)
+
+fun CachedQuoteEntity.toDomain(): RemoteQuote = RemoteQuote(
+    id = id,
+    quote = quote,
+    author = author
+)
+
+fun RemoteQuote.toCachedEntity(
+    cachedAt: Long,
+    orderIndex: Int,
+    isRandomBatch: Boolean,
+    totalAvailable: Int
+): CachedQuoteEntity = CachedQuoteEntity(
+    id = id,
+    quote = quote,
+    author = author,
+    cachedAt = cachedAt,
+    orderIndex = orderIndex,
+    isRandomBatch = isRandomBatch,
+    totalAvailable = totalAvailable
 )

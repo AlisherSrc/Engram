@@ -8,6 +8,7 @@ import com.example.engram.data.repository.EngramRepository
 import com.example.engram.data.repository.FakeQuotesRepository
 import com.example.engram.data.repository.InMemoryEngramRepository
 import com.example.engram.data.repository.QuotesRepository
+import com.example.engram.data.repository.SyncRepository
 import com.example.engram.model.ConstantCategory
 import com.example.engram.model.ConstantItem
 import com.example.engram.model.LexiconItem
@@ -72,13 +73,16 @@ private sealed class DeletedSnapshot {
  */
 class PresqueVuViewModel(
     private val repository: EngramRepository = InMemoryEngramRepository(),
-    private val quotesRepository: QuotesRepository = FakeQuotesRepository()
+    private val quotesRepository: QuotesRepository = FakeQuotesRepository(),
+    private val syncRepository: SyncRepository? = null,
+    private val onMasteryMilestone: ((roomName: String?, accuracyPercent: Int) -> Unit)? = null
 ) : ViewModel() {
 
     private val localUiState = MutableStateFlow(FilterAndFeedbackState())
     private val discoverStateFlow = MutableStateFlow<DiscoverQuotesUiState>(DiscoverQuotesUiState.Loading)
     private var lastDeletedSnapshot: DeletedSnapshot? = null
     private var hasInitiatedDiscoverLoad: Boolean = false
+    private var lastDiscoverFetchAt: Long = 0L
     private var activeDiscoverJob: Job? = null
 
     init {
@@ -159,6 +163,10 @@ class PresqueVuViewModel(
 
     // --- Feedback & Undo ---
 
+    private suspend fun markPendingSync() {
+        syncRepository?.markLocalChangePending()
+    }
+
     private fun emitFeedback(message: String, actionLabel: String? = null) {
         localUiState.update {
             it.copy(
@@ -232,6 +240,7 @@ class PresqueVuViewModel(
         )
         viewModelScope.launch {
             repository.insertConstant(newItem)
+            markPendingSync()
             emitFeedback("Saved \"${newItem.title}\" to Vault")
         }
     }
@@ -260,6 +269,7 @@ class PresqueVuViewModel(
         )
         viewModelScope.launch {
             repository.updateConstant(updated)
+            markPendingSync()
             emitFeedback("Updated \"${updated.title}\"")
         }
     }
@@ -269,6 +279,7 @@ class PresqueVuViewModel(
         val next = if (existing.masteryLevel >= 5) 0 else existing.masteryLevel + 1
         viewModelScope.launch {
             repository.updateConstant(existing.copy(masteryLevel = next))
+            markPendingSync()
         }
     }
 
@@ -281,6 +292,7 @@ class PresqueVuViewModel(
         }
         viewModelScope.launch {
             repository.updateConstant(existing.copy(masteryLevel = updated))
+            markPendingSync()
         }
     }
 
@@ -292,6 +304,7 @@ class PresqueVuViewModel(
         lastDeletedSnapshot = DeletedSnapshot.ConstantDeleted(existing, relatedLinks)
         viewModelScope.launch {
             repository.deleteConstant(id)
+            markPendingSync()
             emitFeedback("Deleted \"${existing.title}\"", actionLabel = "Undo")
         }
     }
@@ -329,6 +342,7 @@ class PresqueVuViewModel(
         )
         viewModelScope.launch {
             repository.insertLexicon(newItem)
+            markPendingSync()
             emitFeedback("Saved \"${newItem.title}\" to Lexicon")
         }
     }
@@ -363,6 +377,7 @@ class PresqueVuViewModel(
         )
         viewModelScope.launch {
             repository.updateLexicon(updated)
+            markPendingSync()
             emitFeedback("Updated \"${updated.title}\"")
         }
     }
@@ -372,6 +387,7 @@ class PresqueVuViewModel(
         val next = if (existing.masteryLevel >= 5) 0 else existing.masteryLevel + 1
         viewModelScope.launch {
             repository.updateLexicon(existing.copy(masteryLevel = next))
+            markPendingSync()
         }
     }
 
@@ -386,6 +402,7 @@ class PresqueVuViewModel(
         )
         viewModelScope.launch {
             repository.updateLexicon(updated)
+            markPendingSync()
         }
     }
 
@@ -397,6 +414,7 @@ class PresqueVuViewModel(
         lastDeletedSnapshot = DeletedSnapshot.LexiconDeleted(existing, relatedLinks)
         viewModelScope.launch {
             repository.deleteLexicon(id)
+            markPendingSync()
             emitFeedback("Deleted \"${existing.title}\"", actionLabel = "Undo")
         }
     }
@@ -425,6 +443,7 @@ class PresqueVuViewModel(
         )
         viewModelScope.launch {
             repository.insertPalaceRoom(newRoom)
+            markPendingSync()
             emitFeedback("Created Palace Room \"${newRoom.name}\"")
         }
     }
@@ -449,6 +468,7 @@ class PresqueVuViewModel(
         )
         viewModelScope.launch {
             repository.updatePalaceRoom(updated)
+            markPendingSync()
             emitFeedback("Updated room \"${updated.name}\"")
         }
     }
@@ -459,6 +479,7 @@ class PresqueVuViewModel(
         lastDeletedSnapshot = DeletedSnapshot.PalaceRoomDeleted(existing, roomLinks)
         viewModelScope.launch {
             repository.deletePalaceRoom(roomId)
+            markPendingSync()
             emitFeedback("Deleted room \"${existing.name}\"", actionLabel = "Undo")
         }
     }
@@ -539,10 +560,15 @@ class PresqueVuViewModel(
 
         viewModelScope.launch {
             repository.insertRecallSession(session)
+            markPendingSync()
             if (room != null && session.passedMasteryTrial) {
                 repository.recordRoomTrialPassed(room.id, now)
+                onMasteryMilestone?.invoke(room.name, session.accuracyPercent)
                 emitFeedback("Mastery Trial passed (${session.accuracyPercent}%)! \"${room.name}\" sealed.")
             } else {
+                if (isTimedMode && session.accuracyPercent >= 80) {
+                    onMasteryMilestone?.invoke(null, session.accuracyPercent)
+                }
                 emitFeedback("Recall session logged (${session.accuracyPercent}% accuracy)")
             }
         }
@@ -564,14 +590,91 @@ class PresqueVuViewModel(
         }
     }
 
-    // --- Task 4: Remote REST API Discovery (Retrofit + Coroutines via QuotesRepository) ---
+    // --- Task 4 & End-Term: Offline-Cached Remote REST API Discovery (Retrofit + Room) ---
 
     /**
-     * Loads the first page of remote quotes once when the user opens the Discover screen.
+     * Hydrates the Discover screen from Room cache immediately for offline support,
+     * and automatically refreshes from the REST API when cache is empty or stale.
      */
     fun ensureDiscoverQuotesLoaded() {
-        if (!hasInitiatedDiscoverLoad) {
-            loadDiscoverQuotes()
+        val now = System.currentTimeMillis()
+        if (hasInitiatedDiscoverLoad && (now - lastDiscoverFetchAt) < DISCOVER_CACHE_TTL_MS) {
+            return
+        }
+        hasInitiatedDiscoverLoad = true
+        activeDiscoverJob?.cancel()
+
+        activeDiscoverJob = viewModelScope.launch {
+            val cached = quotesRepository.getCachedQuotesOnce()
+            val cacheFresh = cached.lastCachedAt != null &&
+                (now - cached.lastCachedAt) < DISCOVER_CACHE_TTL_MS
+
+            if (!cached.isEmpty) {
+                discoverStateFlow.value = DiscoverQuotesUiState.Success(
+                    quotes = cached.quotes,
+                    totalAvailable = cached.totalAvailable,
+                    nextSkip = cached.quotes.size,
+                    canLoadMore = !cached.isRandomBatch && cached.quotes.size < cached.totalAvailable,
+                    isLoadingMore = false,
+                    isRandomMode = cached.isRandomBatch,
+                    loadMoreError = null,
+                    isFromCache = true,
+                    lastUpdatedAt = cached.lastCachedAt,
+                    isRefreshing = !cacheFresh,
+                    refreshError = null
+                )
+                if (cacheFresh) {
+                    lastDiscoverFetchAt = cached.lastCachedAt ?: now
+                    return@launch
+                }
+            } else {
+                discoverStateFlow.value = DiscoverQuotesUiState.Loading
+            }
+
+            val result = quotesRepository.fetchQuotesPage(
+                limit = QuotesApiService.DEFAULT_PAGE_SIZE,
+                skip = 0
+            )
+            result.fold(
+                onSuccess = { page ->
+                    val fetchedAt = System.currentTimeMillis()
+                    lastDiscoverFetchAt = fetchedAt
+                    discoverStateFlow.value = DiscoverQuotesUiState.Success(
+                        quotes = page.quotes,
+                        totalAvailable = page.total,
+                        nextSkip = page.skip + page.quotes.size,
+                        canLoadMore = page.hasMore,
+                        isLoadingMore = false,
+                        isRandomMode = false,
+                        loadMoreError = null,
+                        isFromCache = false,
+                        lastUpdatedAt = fetchedAt,
+                        isRefreshing = false,
+                        refreshError = null
+                    )
+                },
+                onFailure = { error ->
+                    if (!cached.isEmpty) {
+                        discoverStateFlow.value = DiscoverQuotesUiState.Success(
+                            quotes = cached.quotes,
+                            totalAvailable = cached.totalAvailable,
+                            nextSkip = cached.quotes.size,
+                            canLoadMore = false,
+                            isLoadingMore = false,
+                            isRandomMode = cached.isRandomBatch,
+                            loadMoreError = null,
+                            isFromCache = true,
+                            lastUpdatedAt = cached.lastCachedAt,
+                            isRefreshing = false,
+                            refreshError = error.message ?: "Offline — showing cached quotes."
+                        )
+                    } else {
+                        discoverStateFlow.value = DiscoverQuotesUiState.Error(
+                            message = error.message ?: "Unable to fetch quotes from the server."
+                        )
+                    }
+                }
+            )
         }
     }
 
@@ -583,18 +686,30 @@ class PresqueVuViewModel(
     }
 
     /**
-     * Fetches the first page of quotes asynchronously via [QuotesRepository],
-     * transitioning through Loading -> Success or Error states.
+     * Fetches the first page of quotes asynchronously via [QuotesRepository].
+     * Transitions through Loading -> Success or Error when no cache exists,
+     * or falls back to Room-cached quotes with an offline notice when offline.
      */
-    fun loadDiscoverQuotes(pageSize: Int = QuotesApiService.DEFAULT_PAGE_SIZE) {
+    fun loadDiscoverQuotes(
+        pageSize: Int = QuotesApiService.DEFAULT_PAGE_SIZE,
+        preserveCacheOnError: Boolean = false
+    ) {
         hasInitiatedDiscoverLoad = true
         activeDiscoverJob?.cancel()
-        discoverStateFlow.value = DiscoverQuotesUiState.Loading
+        val previousSuccess = discoverStateFlow.value as? DiscoverQuotesUiState.Success
+
+        if (preserveCacheOnError && previousSuccess != null) {
+            discoverStateFlow.value = previousSuccess.copy(isRefreshing = true, refreshError = null)
+        } else {
+            discoverStateFlow.value = DiscoverQuotesUiState.Loading
+        }
 
         activeDiscoverJob = viewModelScope.launch {
             val result = quotesRepository.fetchQuotesPage(limit = pageSize, skip = 0)
             result.fold(
                 onSuccess = { page ->
+                    val fetchedAt = System.currentTimeMillis()
+                    lastDiscoverFetchAt = fetchedAt
                     discoverStateFlow.value = DiscoverQuotesUiState.Success(
                         quotes = page.quotes,
                         totalAvailable = page.total,
@@ -602,13 +717,34 @@ class PresqueVuViewModel(
                         canLoadMore = page.hasMore,
                         isLoadingMore = false,
                         isRandomMode = false,
-                        loadMoreError = null
+                        loadMoreError = null,
+                        isFromCache = false,
+                        lastUpdatedAt = fetchedAt,
+                        isRefreshing = false,
+                        refreshError = null
                     )
                 },
                 onFailure = { error ->
-                    discoverStateFlow.value = DiscoverQuotesUiState.Error(
-                        message = error.message ?: "Unable to fetch quotes from the server."
-                    )
+                    val cached = if (preserveCacheOnError) quotesRepository.getCachedQuotesOnce() else null
+                    if (preserveCacheOnError && cached != null && !cached.isEmpty) {
+                        discoverStateFlow.value = DiscoverQuotesUiState.Success(
+                            quotes = cached.quotes,
+                            totalAvailable = cached.totalAvailable,
+                            nextSkip = cached.quotes.size,
+                            canLoadMore = false,
+                            isLoadingMore = false,
+                            isRandomMode = cached.isRandomBatch,
+                            loadMoreError = null,
+                            isFromCache = true,
+                            lastUpdatedAt = cached.lastCachedAt,
+                            isRefreshing = false,
+                            refreshError = error.message ?: "Offline — displaying cached quotes."
+                        )
+                    } else {
+                        discoverStateFlow.value = DiscoverQuotesUiState.Error(
+                            message = error.message ?: "Unable to fetch quotes from the server."
+                        )
+                    }
                 }
             )
         }
@@ -705,6 +841,7 @@ class PresqueVuViewModel(
         )
         viewModelScope.launch {
             repository.insertLexicon(newItem)
+            markPendingSync()
             emitFeedback("Saved quote by ${remoteQuote.author} to Lexicon")
         }
     }
@@ -718,15 +855,24 @@ class PresqueVuViewModel(
     )
 
     companion object {
+        private const val DISCOVER_CACHE_TTL_MS = 5 * 60 * 1000L
+
         fun provideFactory(
             repository: EngramRepository,
-            quotesRepository: QuotesRepository = FakeQuotesRepository()
+            quotesRepository: QuotesRepository = FakeQuotesRepository(),
+            syncRepository: SyncRepository? = null,
+            onMasteryMilestone: ((roomName: String?, accuracyPercent: Int) -> Unit)? = null
         ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     if (modelClass.isAssignableFrom(PresqueVuViewModel::class.java)) {
-                        return PresqueVuViewModel(repository, quotesRepository) as T
+                        return PresqueVuViewModel(
+                            repository = repository,
+                            quotesRepository = quotesRepository,
+                            syncRepository = syncRepository,
+                            onMasteryMilestone = onMasteryMilestone
+                        ) as T
                     }
                     throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
                 }

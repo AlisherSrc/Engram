@@ -6,6 +6,7 @@ import com.example.engram.model.LexiconItem
 import com.example.engram.model.NodeType
 import com.example.engram.model.PalaceNodeLink
 import com.example.engram.model.PalaceRoom
+import com.example.engram.model.PalaceSnapshot
 import com.example.engram.model.RecallSessionRecord
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -126,5 +127,28 @@ class InMemoryEngramRepository(
 
     override suspend fun clearRecallSessions() {
         _sessions.value = emptyList()
+    }
+
+    override suspend fun exportSnapshot(): PalaceSnapshot = PalaceSnapshot(
+        constants = _constants.value,
+        lexicon = _lexicon.value,
+        palaceRooms = _rooms.value,
+        palaceLinks = _links.value,
+        recallSessions = _sessions.value,
+        syncedAt = System.currentTimeMillis(),
+        hasSnapshot = true
+    )
+
+    override suspend fun replaceAllFromSnapshot(snapshot: PalaceSnapshot) {
+        _constants.value = snapshot.constants
+        _lexicon.value = snapshot.lexicon
+        _rooms.value = snapshot.palaceRooms
+        _links.value = snapshot.palaceLinks
+        _sessions.value = snapshot.recallSessions
+    }
+
+    override suspend fun getReviewNeededCount(): Int {
+        return _constants.value.count { it.masteryLevel < 3 } +
+            _lexicon.value.count { it.masteryLevel < 3 }
     }
 }

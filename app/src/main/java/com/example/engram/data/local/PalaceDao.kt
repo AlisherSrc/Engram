@@ -16,6 +16,12 @@ interface PalaceDao {
     @Query("SELECT * FROM palace_rooms ORDER BY createdAt DESC")
     fun observeAllRooms(): Flow<List<PalaceRoomEntity>>
 
+    @Query("SELECT * FROM palace_rooms ORDER BY createdAt DESC")
+    suspend fun getAllRoomsOnce(): List<PalaceRoomEntity>
+
+    @Query("DELETE FROM palace_rooms")
+    suspend fun clearAllRooms()
+
     @Query("SELECT * FROM palace_rooms WHERE id = :roomId LIMIT 1")
     suspend fun getRoomById(roomId: String): PalaceRoomEntity?
 
@@ -38,6 +44,12 @@ interface PalaceDao {
 
     @Query("SELECT * FROM palace_node_links ORDER BY addedAt DESC")
     fun observeAllLinks(): Flow<List<PalaceNodeLinkEntity>>
+
+    @Query("SELECT * FROM palace_node_links ORDER BY addedAt DESC")
+    suspend fun getAllLinksOnce(): List<PalaceNodeLinkEntity>
+
+    @Query("DELETE FROM palace_node_links")
+    suspend fun clearAllLinks()
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLink(link: PalaceNodeLinkEntity)
