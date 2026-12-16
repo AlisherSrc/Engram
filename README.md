@@ -55,7 +55,7 @@ Modern memory outsourcing makes people forget both critical personal facts when 
 
 ## 4. Screenshots
 
-### Core Application Screens
+### Core Memory Palace & Active Recall Screens
 <p align="center">
   <img src="screenshots/01_dashboard_screen.png" width="30%" alt="Dashboard Screen & Daily Sync" />
   &nbsp;&nbsp;&nbsp;&nbsp;
@@ -70,17 +70,37 @@ Modern memory outsourcing makes people forget both critical personal facts when 
   <img src="screenshots/05_challenge_sentence_practice.png" width="30%" alt="Wordsmith Original Sentence Practice" />
 </p>
 
-### Additional Screens Overview
-All 12 navigation routes in `PresqueVuApp` are fully implemented and interactive:
-1. `DashboardScreen` — Home hub, Daily Sync metrics, spotlight phrase, and Account/Role pill.
-2. `ConstantsVaultScreen` & `ConstantDetailScreen` — Searchable spoiler vault and detail recall verifier.
-3. `LexiconScreen` & `LexiconDetailScreen` — Multilingual quote bank and inline sentence composer.
-4. `PalacesScreen` & `PalaceDetailScreen` — Spatial rooms, relational locus anchors, and 4-stage Mastery Sealing Workflow.
-5. `DiscoverScreen` — Retrofit REST API quotes feed with Room offline cache banner, pagination, and Lexicon import.
-6. `ProgressHistoryScreen` — Aggregate recall statistics, mastery distribution chart, and persistent drill log.
-7. `ChallengeScreen` — 15s timed challenge, progressive obfuscation, and room mastery trials.
-8. `AuthScreen` — Validated Sign-In / Sign-Up forms, password visibility toggle, and server URL settings.
-9. `ProfileScreen` — Remotely retrieved user profile, edit dialog, Cloud Sync / Restore controls, notification permission request, and WorkManager status & toggles.
+### Spatial Memory Palaces & Persistent Recall Analytics
+<p align="center">
+  <img src="screenshots/06_memory_palaces_screen.png" width="30%" alt="Memory Palaces Rooms & Workflow Badges" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="screenshots/07_palace_detail_workflow.png" width="30%" alt="Palace Room Detail & 4-Stage Mastery Sealing Workflow" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="screenshots/08_recall_progress_history.png" width="30%" alt="Persistent Recall Progress Statistics & Session History" />
+</p>
+
+### Discover REST API & Room Offline Cache
+<p align="center">
+  <img src="screenshots/09_discover_quotes_screen.png" width="30%" alt="Discover Live Quotes Feed via Retrofit REST API" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="screenshots/10_discover_offline_cache.png" width="30%" alt="Discover Offline Mode Serving Room-Cached Quotes in Airplane Mode" />
+</p>
+
+### Authentication, Guest Role Protection, Remote Profile & Cloud Sync
+<p align="center">
+  <img src="screenshots/11_auth_screen.png" width="23%" alt="Create Account & Sign In Screen" />
+  &nbsp;&nbsp;
+  <img src="screenshots/13_profile_authenticated_sync_filled_form.png" width="23%" alt="Validated Registration Form Before Sign-Up" />
+  &nbsp;&nbsp;
+  <img src="screenshots/12_role_gate_guest.png" width="23%" alt="Guest Role Protection & Account Required Gate" />
+  &nbsp;&nbsp;
+  <img src="screenshots/13_profile_authenticated_sync.png" width="23%" alt="Authenticated Remote Profile, Cloud Sync & WorkManager Controls" />
+</p>
+
+1. **`01`–`05` (Core App):** Dashboard with Daily Sync & Profile/Role pill, Vital Constants Vault, multilingual Wordsmith Lexicon, 15s Timed Challenge with progressive obfuscation, and original sentence practice.
+2. **`06`–`08` (Memory Palaces & Analytics):** Spatial rooms with workflow status badges, Palace Detail with 4-stage Mastery Sealing Workflow & spatial locus cues, and persistent Recall Progress analytics & history.
+3. **`09`–`10` (REST API & Offline Cache):** Live DummyJSON Quotes feed via Retrofit + Coroutines, and seamless offline viewing from Room's `cached_quotes` table in Airplane Mode with retry support.
+4. **`11`–`13` (Auth, Roles, Profile & Sync):** Sign-Up / Sign-In screen, validated registration form with masked passwords, Guest role protection (`AuthRequiredDialog` / Guest overview), and Authenticated Profile & Cloud Sync screen displaying remotely retrieved user data, live sync status, and WorkManager / Notification controls.
 
 ---
 
@@ -184,8 +204,8 @@ python server.py
 ### Step 2: Run the Android Application
 1. Open the `Engram` root folder in **Android Studio** and let Gradle sync.
 2. Select an Android Emulator or physical Android device (API 24+).
-   - **Android Emulator:** Pre-configured to reach the local backend at `http://10.0.2.2:8080/`.
-   - **Physical Android Device:** Tap the gear icon (`Settings`) on **Sign In** or **Profile** and enter `http://<YOUR_PC_LAN_IP>:8080/`.
+   - **USB-Connected Physical Device or Emulator (recommended):** Run `adb reverse tcp:8080 tcp:8080` so the default `http://127.0.0.1:8080/` URL tunnels directly to your local backend.
+   - **Emulator without `adb reverse` / Same Wi-Fi:** Tap the gear icon (`Settings`) on **Sign In** or **Profile** and enter `http://10.0.2.2:8080/` (Emulator) or `http://<YOUR_PC_LAN_IP>:8080/` (Wi-Fi).
 3. Click **Run 'app'** (`Shift + F10`).
 4. Register your own user account via **Profile → Sign Up** (or continue exploring offline in **Guest Mode**).
 
